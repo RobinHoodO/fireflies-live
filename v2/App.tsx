@@ -13,14 +13,14 @@ import {
   type Message,
 } from "./data";
 import {
-  fetchKeys, fetchMeetings, callAI, fetchFeed, fetchGraph, streamLiveAnswer, streamPI, proposeModes,
+  fetchKeys, fetchMeetings, callAI, onAiState, fetchFeed, fetchGraph, streamLiveAnswer, streamPI, proposeModes,
   connectLive, connectDemo, fileMeeting, checkpointMeeting, beaconMeetingCheckpoint, listInterruptedMeetings, recoverInterruptedMeeting, discardInterruptedMeeting,
   fetchNavFrame, fetchSentiment, fetchContext, fetchTurnProbability, AGENDA_TYPES, FEED_TYPES, MODE_CONTEXT,
   type Meeting, type InterruptedMeeting, type ConnStatus, type NavFrame, type SentimentPoint, type Constellation, type FeedType, type FeedResult,
 } from "./backend";
 import { packSession, unpackSession, shouldAutoResume } from "./session";
 import { prioritize, applyOrder, insertAt, sortFeed, matchesFilter, anchorFor, isOpenPossibility, isNearDupe, garbledSpeakers, transcriptContext, POSSIBILITY_TYPES, FEED_SORTS, type FeedItem, type FeedSort } from "./feed";
-import { shouldConsultJev, clearsTurnBar } from "./turn";
+import { shouldConsultJev, clearsTurnBar, isHostSpeaker } from "./turn";
 import { layoutMycelium, pathToRoot, graftOrphans, wrapLabel, hostNodeId, wobbleOf, GRAPH_STATES, type GraphNode } from "./graph";
 
 // Persisted UI config — survives reloads / new sessions (localStorage).
@@ -313,6 +313,8 @@ export default function App() {
   }, []);
   // 30s: only consumer is the rel() "2m ago" labels — 5s granularity bought
   // nothing and re-rendered the tree 6× as often while idle.
+  const [aiErr, setAiErr] = useState("");
+  useEffect(() => onAiState(setAiErr), []);
   useEffect(() => { const id = setInterval(() => force(n => n + 1), 30000); return () => clearInterval(id); }, []);
   // Armed reset disarms itself — no lingering one-click wipe.
   useEffect(() => { if (!resetArmed) return; const id = setTimeout(() => setResetArmed(false), 4000); return () => clearTimeout(id); }, [resetArmed]);
@@ -407,7 +409,7 @@ export default function App() {
     const lastLine = lines[lines.length - 1];
     // Don't redraft while Robin is the one talking — the draft is for when the
     // other side hands the turn back to him.
-    if (liveAnswerRef.current && ["you", resolvedHost.toLowerCase()].includes(lastLine?.speaker.trim().toLowerCase())) return;
+    if (liveAnswerRef.current && isHostSpeaker(lastLine?.speaker ?? "", resolvedHost)) return;
     // Draft now, reading the freshest transcript at the moment it actually
     // fires — Jev's answer can land a beat after this effect ran.
     const fire = () => {
@@ -445,7 +447,7 @@ export default function App() {
     // The 25s floor hasn't elapsed — Jev is an EARLY EXIT from it, never a new
     // delay: it only ever brings a draft forward, it can't push one back.
     if (!flags.jev || !jevAvailable) return;
-    const hostSpokeLast = ["you", resolvedHost.toLowerCase()].includes(lastLine?.speaker.trim().toLowerCase());
+    const hostSpokeLast = isHostSpeaker(lastLine?.speaker ?? "", resolvedHost);
     const hasNewFinalLine = !!lastLine && lastLine.isFinal && lastLine.id !== jevLastLineIdRef.current;
     if (!shouldConsultJev({ hasNewFinalLine, lastSpeakerIsHost: hostSpokeLast, now, lastJevCallAt: lastJevCallRef.current })) return;
     jevLastLineIdRef.current = lastLine.id;
@@ -994,6 +996,7 @@ export default function App() {
             <span style={{ position: "relative", width: 9, height: 9, borderRadius: "50%", background: statusColor }} />
           </span>
           <span style={{ fontSize: 13, fontWeight: 600, color: "oklch(0.4 0.02 255)", whiteSpace: "nowrap" }}>{statusLabel}</span>
+          {isConnected && aiErr && <span role="status" style={{ fontSize: 12.5, fontWeight: 600, color: "oklch(0.55 0.18 25)", whiteSpace: "nowrap" }}>⚠ {aiErr}</span>}
         </div>
         {isConnected && (
           <button onClick={stop} className="fl-hover-soft" style={{ display: "inline-flex", alignItems: "center", gap: 7, padding: "8px 14px", background: "#fff", border: "1px solid oklch(0.9 0.02 25)", borderRadius: 10, color: "oklch(0.55 0.16 25)", fontFamily: "inherit", fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
