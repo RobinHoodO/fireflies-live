@@ -61,7 +61,7 @@ The command reads the same env file, reports basenames only, and never deletes a
 
 ## Replay eval
 
-`node server/replay.mjs <transcript.json>` replays a saved transcript through `fetchFeed` and prints a JSON score: `repeats` (word overlap), `doShare`, `itemsPerMin`, `firstItemSec` and `meanLatencyMs`. The file holds `turns` and a canned `stub` of model replies; see `server/fixtures/replay-sample.json`. It never calls a real model. A run on real transcripts with a real model costs money and uses meeting data, so it needs Robin's approval first.
+`node server/replay.mjs <transcript.json>` replays a saved transcript through `fetchFeed` and prints a JSON score: `repeats` (word overlap), `done`, `doShare`, `itemsPerMin`, `firstItemSec` and `meanLatencyMs`. The file holds `turns` and a canned `stub` of model replies; see `server/fixtures/replay-sample.json`. It never calls a real model. A run on real transcripts with a real model costs money and uses meeting data, so it needs Robin's approval first.
 
 ## Verification
 

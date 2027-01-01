@@ -17,17 +17,18 @@ test("scoreFeed counts repeats, do share, items per minute and first-item timing
     ],
     durationSec: 120, latenciesMs: [10, 30],
   });
-  assert.deepEqual(score, { items: 4, repeats: 1, doShare: 0.25, itemsPerMin: 2, firstItemSec: 0, meanLatencyMs: 20 });
+  assert.deepEqual(score, { items: 4, done: 0, repeats: 1, doShare: 0.25, itemsPerMin: 2, firstItemSec: 0, meanLatencyMs: 20 });
 });
 
 test("scoreFeed of an empty feed is all zeros, no NaN", () => {
   assert.deepEqual(scoreFeed({ items: [], durationSec: 0, latenciesMs: [] }),
-    { items: 0, repeats: 0, doShare: 0, itemsPerMin: 0, firstItemSec: null, meanLatencyMs: 0 });
+    { items: 0, done: 0, repeats: 0, doShare: 0, itemsPerMin: 0, firstItemSec: null, meanLatencyMs: 0 });
 });
 
 test("replay runs the sample through fetchFeed with a stubbed model and scores it", async () => {
   const score = await replay(sample.turns, { model: stubModel() });
   assert.equal(score.items, 4);
+  assert.equal(score.done, 1);
   assert.equal(score.repeats, 1);
   assert.equal(score.doShare, 0.25);
   assert.equal(score.itemsPerMin, 2);
@@ -37,6 +38,13 @@ test("replay runs the sample through fetchFeed with a stubbed model and scores i
 test("replay restores global fetch and survives a model that fails", async () => {
   const before = globalThis.fetch;
   const score = await replay(sample.turns, { model: async () => "not json" });
+  assert.equal(globalThis.fetch, before);
+  assert.equal(score.items, 0);
+});
+
+test("replay restores global fetch when the model throws", async () => {
+  const before = globalThis.fetch;
+  const score = await replay(sample.turns, { model: async () => { throw new Error("boom"); } });
   assert.equal(globalThis.fetch, before);
   assert.equal(score.items, 0);
 });

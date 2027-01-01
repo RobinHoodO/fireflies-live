@@ -21,6 +21,7 @@ export function scoreFeed({ items, durationSec, latenciesMs }) {
   const sum = latenciesMs.reduce((a, b) => a + b, 0);
   return {
     items: items.length,
+    done: items.filter(i => i.done).length,
     repeats,
     doShare: items.length ? items.filter(i => i.type === "do").length / items.length : 0,
     itemsPerMin: durationSec > 0 ? items.length / (durationSec / 60) : 0,
@@ -60,6 +61,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const file = process.argv[2];
   if (!file) { console.error("usage: node server/replay.mjs <transcript.json>"); process.exit(2); }
   const { turns, stub } = JSON.parse(readFileSync(file, "utf8"));
+  if (stub.length < turns.length) { console.error(`stub has ${stub.length} replies for ${turns.length} turns`); process.exit(2); }
   let n = 0;
-  console.log(JSON.stringify(await replay(turns, { model: async () => JSON.stringify(stub[n++ % stub.length]) }), null, 2));
+  console.log(JSON.stringify(await replay(turns, { model: async () => JSON.stringify(stub[n++]) }), null, 2));
 }
