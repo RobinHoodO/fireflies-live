@@ -27,10 +27,12 @@ test("scoreFeed of an empty feed is all zeros, no NaN", () => {
 
 test("replay runs the sample through fetchFeed with a stubbed model and scores it", async () => {
   const score = await replay(sample.turns, { model: stubModel() });
+  // The stub also sends a repeat, two items with no real quote, and a third new item
+  // in one pulse; the quote, dedupe and per-pulse cap rules drop all four.
   assert.equal(score.items, 4);
   assert.equal(score.done, 1);
-  assert.equal(score.repeats, 1);
-  assert.equal(score.doShare, 0.25);
+  assert.equal(score.repeats, 0);
+  assert.equal(score.doShare, 0.5);
   assert.equal(score.itemsPerMin, 2);
   assert.equal(score.firstItemSec, 0);
 });

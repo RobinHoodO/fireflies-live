@@ -1,7 +1,7 @@
 // Pins the feed priority blend: Robin's votes must always beat the AI's ranking.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { prioritize, applyOrder, sortFeed, matchesFilter, anchorFor, isOpenPossibility, isNearDupe, garbledSpeakers, transcriptContext, FILTER_TYPES, type FeedItem } from "./feed.ts";
+import { prioritize, applyOrder, sortFeed, matchesFilter, anchorFor, isOpenPossibility, isNearDupe, quoteInWindow, insertAt, garbledSpeakers, transcriptContext, FILTER_TYPES, type FeedItem } from "./feed.ts";
 import { FEED_TYPES } from "./backend.ts";
 import { type GraphNode } from "./graph.ts";
 
@@ -186,3 +186,39 @@ test("a clean call gets a plain transcript, no header", () => {
   assert.equal(ctx.includes("TRANSCRIPTION FAILING"), false);
   assert.match(ctx, /^\[Max Semenchuk\]: Yeah, somehow/);
 });
+
+test("a restatement sharing about half its words is a dupe at the default threshold", () => {
+  const existing = [item(1, { type: "ask", text: "which pricing tier fits your team size today" })];
+  assert.equal(isNearDupe("which tier fits team and any discount", "ask", existing), true);
+});
+
+test("insertAt seats an item at its 1-based rank, clamped; no rank means the top", () => {
+  const list = [item(1), item(2), item(3)];
+  assert.deepEqual(ids(insertAt(list, item(9), 2)), [1, 9, 2, 3]);
+  assert.deepEqual(ids(insertAt(list, item(9), 99)), [1, 2, 3, 9]);
+  assert.deepEqual(ids(insertAt(list, item(9))), [9, 1, 2, 3]);
+});
+
+// Real transcripts have curly quotes, dashes and two-line turns; models copy them loosely.
+const WINDOW = `Robin: So we can't start the pilot until you send the export — that's the blocker.
+Dana: Right, I'll get the “security review” done by Friday, maybe sooner.
+Robin: Great. What does success look like for the team?
+Dana: Honestly, cutting the reporting time in half would be a win.`;
+const REAL_QUOTES: [string, string][] = [
+  ["exact", "send the export"],
+  ["trailing period", "send the export."],
+  ["skipped comma", "Honestly cutting the reporting time in half"],
+  ["curly apostrophe", "that’s the blocker"],
+  ["straight apostrophe, curly in window", "that's the blocker"],
+  ["curly quotes", "“security review” done by Friday"],
+  ["dash as space", "the export - that's the blocker"],
+  ["em dash dropped", "the export that's the blocker"],
+  ["word not in window", "cutting the reporting time in half would really be a win"],
+  ["two-line span", "that's the blocker. Dana: Right, I'll get the security review"],
+  ["speaker prefix", "Dana: I'll get the security review done by Friday"],
+  ["upper case", "WHAT DOES SUCCESS LOOK LIKE"],
+  ["extra spaces and newline", "success look  like\nfor the team"],
+];
+for (const [name, quote] of REAL_QUOTES) test(`quoteInWindow accepts a real quote: ${name}`, () => assert.equal(quoteInWindow(quote, WINDOW), true));
+for (const [name, quote] of [["invented", "we should migrate everything to kubernetes"], ["words out of order", "blocker the that's export the send"], ["wrong speaker claim", "Dana: we signed the contract already"]] as const)
+  test(`quoteInWindow rejects: ${name}`, () => assert.equal(quoteInWindow(quote, WINDOW), false));

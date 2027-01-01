@@ -1,15 +1,95 @@
 {
   "title": "Hand-made sample call",
   "turns": [
-    { "t": 0, "speaker": "Robin", "text": "Thanks for joining. Today I want to agree the pilot scope." },
-    { "t": 30, "speaker": "Sam", "text": "We need the report export before we can start." },
-    { "t": 60, "speaker": "Robin", "text": "Understood. What is your budget for the pilot?" },
-    { "t": 120, "speaker": "Sam", "text": "About ten thousand, decided by end of month." }
+    {
+      "t": 0,
+      "speaker": "Robin",
+      "text": "Thanks for joining. Today I want to agree the pilot scope."
+    },
+    {
+      "t": 30,
+      "speaker": "Sam",
+      "text": "We need the report export before we can start."
+    },
+    {
+      "t": 60,
+      "speaker": "Robin",
+      "text": "Understood. What is your budget for the pilot?"
+    },
+    {
+      "t": 120,
+      "speaker": "Sam",
+      "text": "About ten thousand, decided by end of month."
+    }
   ],
   "stub": [
-    { "items": [{ "id": null, "type": "ask", "text": "What does success look like for the pilot?" }] },
-    { "items": [{ "id": null, "type": "do", "text": "Send the report export timeline" }, { "id": null, "type": "ask", "text": "What does success look like for this pilot?" }] },
-    { "items": [{ "id": 1, "status": "done", "outcome": "budget asked" }] },
-    { "items": [{ "id": null, "type": "note", "text": "Budget ten thousand, decision end of month" }] }
+    {
+      "items": [
+        {
+          "id": null,
+          "type": "ask",
+          "text": "What does success look like for the pilot?",
+          "quote": "agree the pilot scope"
+        }
+      ]
+    },
+    {
+      "items": [
+        {
+          "id": null,
+          "type": "do",
+          "text": "Send the report export timeline",
+          "quote": "report export before we can start"
+        },
+        {
+          "id": null,
+          "type": "ask",
+          "text": "What does success look like for this pilot?",
+          "quote": "agree the pilot scope"
+        },
+        {
+          "id": null,
+          "type": "do",
+          "text": "Book a kickoff workshop with the whole team",
+          "quote": "kickoff workshop"
+        },
+        {
+          "id": null,
+          "type": "do",
+          "text": "Draft the pilot contract"
+        }
+      ]
+    },
+    {
+      "items": [
+        {
+          "id": 1,
+          "status": "done",
+          "outcome": "budget asked"
+        }
+      ]
+    },
+    {
+      "items": [
+        {
+          "id": null,
+          "type": "note",
+          "text": "Budget ten thousand, decision end of month",
+          "quote": "About ten thousand"
+        },
+        {
+          "id": null,
+          "type": "do",
+          "text": "Confirm budget owner before month end",
+          "quote": "decided by end of month"
+        },
+        {
+          "id": null,
+          "type": "do",
+          "text": "Email the procurement contact today",
+          "quote": "ten thousand"
+        }
+      ]
+    }
   ]
 }

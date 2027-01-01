@@ -40,10 +40,11 @@ export function applyOrder(items: FeedItem[], order: number[]) {
 // still matches) is enough; same type only, since a Note recording what was
 // said is not the Ask that prompted it.
 // ponytail: bag-of-words, no stemming — 0.6 was tuned against the 2026-08-07
-// Max feed (8/60 dropped, all genuine). Reach for embeddings only if it misses.
+// Max feed (8/60 dropped, all genuine); lowered to 0.45 on 2027-01-01 after
+// 16 of 36 asks on the 23 Nov meeting overlapped an earlier one by 45%+. Reach for embeddings only if it misses.
 const feedWords = (s: string) => new Set(s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
 
-export function isNearDupe(text: string, type: FeedType, items: FeedItem[], threshold = 0.6) {
+export function isNearDupe(text: string, type: FeedType, items: Pick<FeedItem, "type" | "text">[], threshold = 0.45) {
   const a = feedWords(text);
   if (!a.size) return false;
   return items.some(item => {
@@ -54,6 +55,12 @@ export function isNearDupe(text: string, type: FeedType, items: FeedItem[], thre
     for (const w of a) if (b.has(w)) shared++;
     return shared / Math.min(a.size, b.size) >= threshold;
   });
+}
+
+// Seat a new item at the AI's 1-based rank in the feed (clamped); no rank = top.
+export function insertAt(items: FeedItem[], item: FeedItem, rank?: number) {
+  const at = rank ? Math.min(Math.max(rank - 1, 0), items.length) : 0;
+  return [...items.slice(0, at), item, ...items.slice(at)];
 }
 
 // Fireflies' realtime ASR auto-detects language per chunk and can lock a
@@ -133,4 +140,25 @@ export const isOpenPossibility = (item: FeedItem) =>
 export function anchorFor(item: FeedItem, nodes: GraphNode[], tipId: number | null): number | null {
   if (isOpenPossibility(item) && tipId != null && nodes.some(n => n.id === tipId)) return tipId;
   return hostNodeId(item.t, nodes);
+}
+
+// Lower case, straight quotes, dashes and punctuation gone, one space between words.
+const words = (s: string) => s.toLowerCase().replace(/[‘’ʼ]/g, "'").replace(/[-‐-―]/g, " ").replace(/[^\p{L}\p{N}\s]/gu, "").split(/\s+/).filter(Boolean);
+
+// Does the model's quote really come from the transcript window? Tolerant: a 5+ word
+// quote may miss one word; the rest must sit in order inside a span just a bit longer.
+export function quoteInWindow(quote: string, window: string): boolean {
+  const q = words(quote.replace(/^\s*[\p{L}][\p{L}\p{N} .'’-]{0,30}:\s*/u, ""));
+  const w = words(window);
+  const need = q.length >= 5 ? q.length - 1 : q.length;
+  if (!q.length) return false;
+  for (let i = 0; i < w.length; i++) {
+    let at = 0, skipped = 0;
+    for (let j = i; j < Math.min(w.length, i + q.length + 2) && at < q.length; j++) {
+      if (w[j] === q[at]) at++;
+      else if (q.length - need > skipped && w[j] === q[at + 1]) { skipped++; at += 2; }
+    }
+    if (at - skipped >= need) return true;
+  }
+  return false;
 }
