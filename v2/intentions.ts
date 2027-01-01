@@ -1,0 +1,81 @@
+// Intentions panel + three-questions close: pure helpers. The AI infers each
+// party's intentions and unspoken assumptions; the host can add or edit his own
+// (source:"you"), and the AI may never rewrite those. At the close each item is
+// marked served / partly / not served.
+
+export type Served = "served" | "partly" | "not";
+export interface Intention { id: number; side: string; text: string; kind: "intention" | "assumption"; source: "ai" | "you"; served?: Served }
+export interface IntentionUpdate { id: number | null; side: string; text: string; kind: "intention" | "assumption" }
+export interface Mark { id: number; served: Served; note: string }
+export interface CloseResult { arc: string; metaphor: string; marks: Mark[]; sides: { side: string; summary: string }[] }
+
+export const INTENTION_CAP = 12;
+
+function jsonObject(raw: string): Record<string, any> | null {
+  const clean = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```\s*$/, "");
+  try {
+    const v = JSON.parse(clean.slice(clean.indexOf("{"), clean.lastIndexOf("}") + 1));
+    return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+  } catch { return null; }
+}
+
+const str = (v: unknown, max: number) => typeof v === "string" ? v.trim().slice(0, max) : "";
+const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, "").replace(/\s+/g, " ").trim();
+
+export function parseIntentions(raw: string): IntentionUpdate[] {
+  const items = jsonObject(raw)?.items;
+  if (!Array.isArray(items)) return [];
+  const out: IntentionUpdate[] = [];
+  for (const r of items) {
+    if (!r || typeof r !== "object") continue;
+    const text = str(r.text, 200), side = str(r.side, 40);
+    if (!text || !side) continue;
+    out.push({ id: Number.isInteger(r.id) ? r.id : null, side, text, kind: r.kind === "assumption" ? "assumption" : "intention" });
+  }
+  return out;
+}
+
+export function mergeIntentions(prev: Intention[], updates: IntentionUpdate[]): Intention[] {
+  const next = [...prev];
+  let nextId = prev.reduce((m, i) => Math.max(m, i.id), 0) + 1;
+  for (const u of updates) {
+    const idx = u.id == null ? -1 : next.findIndex(i => i.id === u.id);
+    if (idx >= 0) {
+      // The host's own wording is his — the AI never rewrites it.
+      if (next[idx].source === "ai") next[idx] = { ...next[idx], side: u.side, text: u.text, kind: u.kind };
+      continue;
+    }
+    if (u.id != null) continue; // refines an item the host has since removed
+    if (next.length >= INTENTION_CAP || next.some(i => norm(i.text) === norm(u.text))) continue;
+    next.push({ id: nextId++, side: u.side, text: u.text, kind: u.kind, source: "ai" });
+  }
+  return next;
+}
+
+export function parseClose(raw: string): CloseResult | null {
+  const o = jsonObject(raw);
+  if (!o) return null;
+  const arc = str(o.arc, 400), metaphor = str(o.metaphor, 200);
+  if (!arc && !metaphor) return null;
+  const marks: Mark[] = (Array.isArray(o.marks) ? o.marks : [])
+    .filter((m: any) => m && Number.isInteger(m.id) && (m.served === "served" || m.served === "partly" || m.served === "not"))
+    .map((m: any) => ({ id: m.id, served: m.served, note: str(m.note, 200) }));
+  const sides = (Array.isArray(o.sides) ? o.sides : [])
+    .map((s: any) => ({ side: str(s?.side, 40), summary: str(s?.summary, 300) })).filter((s: any) => s.side && s.summary);
+  return { arc, metaphor, marks, sides };
+}
+
+export function applyMarks(list: Intention[], marks: Mark[]): Intention[] {
+  return list.map(i => { const m = marks.find(x => x.id === i.id); return m ? { ...i, served: m.served } : i; });
+}
+
+export function sideTally(list: Intention[]): { side: string; served: number; partly: number; not: number }[] {
+  const by = new Map<string, { side: string; served: number; partly: number; not: number }>();
+  for (const i of list) {
+    if (!i.served) continue;
+    const row = by.get(i.side) ?? { side: i.side, served: 0, partly: 0, not: 0 };
+    row[i.served]++;
+    by.set(i.side, row);
+  }
+  return [...by.values()];
+}
