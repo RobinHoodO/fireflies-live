@@ -20,7 +20,7 @@ import {
 } from "./backend";
 import { packSession, unpackSession, shouldAutoResume } from "./session";
 import { prioritize, applyOrder, sortFeed, matchesFilter, anchorFor, isOpenPossibility, isNearDupe, garbledSpeakers, transcriptContext, POSSIBILITY_TYPES, FEED_SORTS, type FeedItem, type FeedSort } from "./feed";
-import { shouldConsultJev, clearsTurnBar } from "./turn";
+import { shouldConsultJev, clearsTurnBar, isHostSpeaker } from "./turn";
 import { layoutMycelium, pathToRoot, graftOrphans, wrapLabel, hostNodeId, wobbleOf, GRAPH_STATES, type GraphNode } from "./graph";
 
 // Persisted UI config — survives reloads / new sessions (localStorage).
@@ -403,7 +403,7 @@ export default function App() {
     const lastLine = lines[lines.length - 1];
     // Don't redraft while Robin is the one talking — the draft is for when the
     // other side hands the turn back to him.
-    if (liveAnswerRef.current && ["you", resolvedHost.toLowerCase()].includes(lastLine?.speaker.trim().toLowerCase())) return;
+    if (liveAnswerRef.current && isHostSpeaker(lastLine?.speaker ?? "", resolvedHost)) return;
     // Draft now, reading the freshest transcript at the moment it actually
     // fires — Jev's answer can land a beat after this effect ran.
     const fire = () => {
@@ -441,7 +441,7 @@ export default function App() {
     // The 25s floor hasn't elapsed — Jev is an EARLY EXIT from it, never a new
     // delay: it only ever brings a draft forward, it can't push one back.
     if (!flags.jev || !jevAvailable) return;
-    const hostSpokeLast = ["you", resolvedHost.toLowerCase()].includes(lastLine?.speaker.trim().toLowerCase());
+    const hostSpokeLast = isHostSpeaker(lastLine?.speaker ?? "", resolvedHost);
     const hasNewFinalLine = !!lastLine && lastLine.isFinal && lastLine.id !== jevLastLineIdRef.current;
     if (!shouldConsultJev({ hasNewFinalLine, lastSpeakerIsHost: hostSpokeLast, now, lastJevCallAt: lastJevCallRef.current })) return;
     jevLastLineIdRef.current = lastLine.id;
