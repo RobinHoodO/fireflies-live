@@ -14,7 +14,7 @@ backend. Light, spacious, futuristic UI.
 | 🤖 **1** | AI assistant | ✅ shipped |
 | 🎨 **2** | UX & workspace | ✅ shipped *(2026-07-12: persistence + shortcuts + autoscroll landed)* |
 | 🖥️ **3** | Backend delegation bridge | 🟡 MVP shipped, security-sensitive |
-| 🧩 **4** | Chrome extension form factor | ⬜ planned |
+| 🧩 **4** | Chrome extension form factor | ✅ shipped (August; tab audio ⬜) |
 | 🧠 **5** | Intelligence & polish | ⬜ later |
 | 🌐 **6** | Thrivbe OS integration | 🟡 **6.1 End & File shipped 2026-07-12** |
 | 🧭 **7** | Adaptive Navigator | ✅ **7.1–7.3 shipped 2026-07-12** (7.4 kernel-native ⬜) — design: [`ADAPTIVE-NAVIGATOR.md`](./ADAPTIVE-NAVIGATOR.md) |
@@ -105,11 +105,11 @@ frontend can use to delegate work to **PI** (terminal agent) with full system ac
 - ⬜ 🧱 Upgrade denylist → allowlist + kill-switch before any non-local/multi-user use.
 - ✅ 🎯 "Delegate to PI" affordance — `command` suggestions run in the PI tab.
 
-## 🧩 Phase 4 — Chrome extension form factor (⬜ planned)
+## 🧩 Phase 4 — Chrome extension form factor (✅ shipped August, issue 6; tab audio still ⬜)
 
-- ⬜ 📌 MV3 **side-panel** extension: dock the copilot next to the live call.
-- ⬜ 🕵️ Detect a meeting tab where the user's Fireflies bot is present → one-click "Join Live."
-- ⬜ ♻️ Reuse the existing React app inside the side panel; share auth/config.
+- ✅ 📌 MV3 **side-panel** extension: dock the copilot next to the live call.
+- ✅ 🕵️ Detect a meeting tab where the user's Fireflies bot is present → one-click "Join Live."
+- ✅ ♻️ Reuse the existing React app inside the side panel; share auth/config.
 - ⬜ 🎙️ Optional: capture tab audio as a fallback transcription source.
 
 ## 🧠 Phase 5 — Intelligence & polish (⬜ later)
