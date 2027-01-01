@@ -31,16 +31,22 @@ export function scoreFeed({ items, durationSec, latenciesMs }) {
 }
 
 // fetchFeed reaches the model through global fetch, so the stub swaps that for one call.
-export async function replay(turns, { model, model_name = "replay/stub" }) {
+// `maxPulses` spreads at most N model calls over the meeting (last turn always pulses);
+// `shouldStop` is checked before every pulse (the real-model budget stop).
+export async function replay(turns, { model, model_name = "replay/stub", maxPulses = Infinity, shouldStop = () => false }) {
   const realFetch = globalThis.fetch;
   globalThis.fetch = async (_url, init) => {
-    const raw = await model(JSON.parse(String(init?.body)).messages);
+    const body = JSON.parse(String(init?.body));
+    const raw = await model(body.messages, body);
     return new Response(JSON.stringify({ choices: [{ message: { content: raw } }] }), { status: 200 });
   };
   const feed = [];
   const latenciesMs = [];
+  const step = Math.max(1, Math.ceil(turns.length / maxPulses));
   try {
     for (let i = 0; i < turns.length; i++) {
+      if ((i + 1) % step !== 0 && i !== turns.length - 1) continue;
+      if (shouldStop()) break;
       const ctx = turns.slice(0, i + 1).map(t => `[${t.speaker}]: ${t.text}`).join("\n");
       const started = performance.now();
       const result = await fetchFeed(ctx, "stub", OPTS, model_name, feed.map(f => ({ ...f, votes: 0, source: "ai" })));
@@ -52,7 +58,7 @@ export async function replay(turns, { model, model_name = "replay/stub" }) {
       }
     }
   } finally { globalThis.fetch = realFetch; }
-  return scoreFeed({ items: feed, durationSec: turns.at(-1)?.t ?? 0, latenciesMs });
+  return { ...scoreFeed({ items: feed, durationSec: turns.at(-1)?.t ?? 0, latenciesMs }), pulses: latenciesMs.length };
 }
 
 // CLI: node server/replay.mjs <transcript.json>. The file holds `turns` and `stub`
