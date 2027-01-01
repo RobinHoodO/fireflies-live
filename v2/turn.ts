@@ -34,3 +34,15 @@ export function shouldConsultJev({ hasNewFinalLine, lastSpeakerIsHost, now, last
 export function clearsTurnBar(p: number | null): boolean {
   return typeof p === "number" && Number.isFinite(p) && p >= JEV_TURN_THRESHOLD;
 }
+
+// Is this transcript speaker label the host? Production labels are longer than
+// the configured name ("Robin Sverd" vs "Robin"), so match the full name or
+// the first name, either way round, case-insensitive. "you" is the mic label.
+// shortcut: two people sharing a first name both match, split them when it bites.
+export function isHostSpeaker(speaker: string, hostName: string): boolean {
+  const norm = (s: string) => s.trim().toLowerCase();
+  const [s, h] = [norm(speaker), norm(hostName)];
+  if (s === "you") return true;
+  if (!s || !h) return false;
+  return s === h || s.split(/\s+/)[0] === h || h.split(/\s+/)[0] === s;
+}
