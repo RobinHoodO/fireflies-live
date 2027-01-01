@@ -1,7 +1,7 @@
 // Pins the pure LLM-output parsers and the shell escaper in v2/backend.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { __test, callAI, connectLive, fetchFeed, fetchKeys, fetchTurnProbability, onAiState } from "./backend.ts";
+import { __test, callAI, connectLive, fetchFeed, fetchKeys, fetchTurnProbability, fetchThreeQuestions, onAiState } from "./backend.ts";
 
 const { modelJsonArray, modelJsonObject, shq } = __test;
 
@@ -238,6 +238,21 @@ test("AI failures reach onAiState: HTTP error, empty reply, unreadable feed repl
     assert.match(states.at(-1)!, /unreadable/i);
     globalThis.fetch = reply('{"items":[]}');
     await fetchFeed("ctx", "", opts, "m", []);
+    assert.equal(states.at(-1), "");
+  } finally { off(); globalThis.fetch = original; }
+});
+
+test("an unreadable close reply shows the AI-failure banner; a good one clears it", async () => {
+  const original = globalThis.fetch;
+  const states: string[] = [];
+  const off = onAiState(msg => states.push(msg));
+  const reply = (content: string) => async () => new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
+  try {
+    globalThis.fetch = reply("sorry, no json here");
+    assert.equal(await fetchThreeQuestions("ctx", "", "m", "Robin", []), null);
+    assert.match(states.at(-1)!, /unreadable/i);
+    globalThis.fetch = reply('{"arc":"a","metaphor":"m"}');
+    assert.ok(await fetchThreeQuestions("ctx", "", "m", "Robin", []));
     assert.equal(states.at(-1), "");
   } finally { off(); globalThis.fetch = original; }
 });
