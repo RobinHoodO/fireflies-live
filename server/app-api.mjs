@@ -94,6 +94,7 @@ export function createAppApi({
   requireAuth = false,
   secureCookie = false,
   sessionTtlMs,
+  log = console.log,
 }) {
   const loadSecrets = () => {
     let env = "";
@@ -202,13 +203,25 @@ export function createAppApi({
         temperature: Math.max(0, Math.min(Number(body.temperature) || 0.7, 1.5)),
         ...(stream ? { stream: true } : {}),
       };
-      const upstream = await fetchImpl("https://openrouter.ai/api/v1/chat/completions", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${secrets.openRouter}`, "Content-Type": "application/json", "HTTP-Referer": "https://fireflies-live.thrivbe.local", "X-Title": "Fireflies Live" },
-        body: JSON.stringify(providerBody),
-        signal: responseSignal(res, stream ? 120_000 : 45_000),
-      });
-      await pipeResponse(upstream, res, stream ? "text/event-stream" : "application/json");
+      // One line per call: status, latency, parse result only. Never prompt or reply text.
+      const started = Date.now();
+      let status = 0, parse = "fail";
+      try {
+        const upstream = await fetchImpl("https://openrouter.ai/api/v1/chat/completions", {
+          method: "POST",
+          headers: { Authorization: `Bearer ${secrets.openRouter}`, "Content-Type": "application/json", "HTTP-Referer": "https://fireflies-live.thrivbe.local", "X-Title": "Fireflies Live" },
+          body: JSON.stringify(providerBody),
+          signal: responseSignal(res, stream ? 120_000 : 45_000),
+        });
+        status = upstream.status;
+        if (stream) { parse = "n/a"; await pipeResponse(upstream, res, "text/event-stream"); return; }
+        const text = await upstream.text();
+        try { if (JSON.parse(text)?.choices?.[0]?.message?.content) parse = "ok"; } catch { /* stays fail */ }
+        res.writeHead(status, { "Content-Type": upstream.headers.get("content-type") || "application/json", "Cache-Control": "no-store" });
+        res.end(text);
+      } finally {
+        log(`ai status=${status} ms=${Date.now() - started} stream=${stream} parse=${parse}`);
+      }
       return;
     }
 
