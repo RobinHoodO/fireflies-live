@@ -176,13 +176,25 @@ export async function fetchMeetings(_apiKey: string): Promise<{ meetings: Meetin
   }
 }
 
-// AI health for the UI: "" = fine, otherwise a short content-free reason.
+// AI health for the UI: "" = fine, otherwise a short content-free reason. One slot per
+// call kind, so a healthy sentiment call cannot hide a broken feed call.
 const aiListeners = new Set<(msg: string) => void>();
+const aiByKind = new Map<string, string>();
 let aiState = "";
 export function onAiState(fn: (msg: string) => void): () => void { aiListeners.add(fn); return () => { aiListeners.delete(fn); }; }
-function setAiState(msg: string) { if (msg === aiState) return; aiState = msg; aiListeners.forEach(fn => fn(msg)); }
+function setAiState(kind: string, msg: string) {
+  aiByKind.delete(kind);
+  if (msg) aiByKind.set(kind, msg);
+  const next = [...aiByKind.values()].pop() ?? ""; // the most recent failure
+  if (next === aiState) return;
+  aiState = next; aiListeners.forEach(fn => fn(next));
+}
+// A new meeting starts healthy: a kind that is no longer called could never clear its own failure.
+export function resetAiState() { aiByKind.clear(); setAiState("", ""); }
+// A reply that parsed to nothing: say so, unless the call itself already failed loudly.
+const unreadable = (kind: string) => { if (!aiByKind.has(kind)) setAiState(kind, "AI reply was unreadable"); };
 
-export async function callAI(messages: { role: string; content: string }[], _key: string, model = "anthropic/claude-sonnet-5", maxTokens = 400): Promise<string> {
+export async function callAI(messages: { role: string; content: string }[], _key: string, model = "anthropic/claude-sonnet-5", maxTokens = 400, kind = "chat"): Promise<string> {
   let r: Response;
   try {
     r = await fetch("/api/ai/chat", {
@@ -190,11 +202,11 @@ export async function callAI(messages: { role: string; content: string }[], _key
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model, messages, maxTokens, temperature: 0.7 }),
     });
-  } catch (e) { setAiState("AI unreachable"); throw e; }
+  } catch (e) { setAiState(kind, "AI unreachable"); throw e; }
   const d = await r.json().catch(() => null);
   const content = d?.choices?.[0]?.message?.content;
-  if (content) { setAiState(""); return content; }
-  setAiState(r.ok ? "AI returned an empty reply" : `AI call failed (HTTP ${r.status})`);
+  if (content) { setAiState(kind, ""); return content; }
+  setAiState(kind, r.ok ? "AI returned an empty reply" : `AI call failed (HTTP ${r.status})`);
   // Name the model + status so a stale hardcoded slug is diagnosable from the UI.
   const detail = d?.error?.message ? `: ${String(d.error.message).slice(0, 120)}` : "";
   return `⚠ Model "${model}" returned no response (HTTP ${r.status})${detail}. It may be an invalid slug.`;
@@ -206,7 +218,7 @@ export async function fetchNavFrame(ctx: string, key: string, goal: string, bund
 {"phase":"opening|exploration|discussion|decision|closing|smalltalk","stance":"<other participants' current position/mood, one short line>","goal_progress":"<one short line vs the host's goal>","next_move":"<the single best next move for the host, imperative, under 15 words>","risk":"<biggest live risk, or empty string>"}
 No prose.${goal ? ` HOST'S GOAL: ${goal}` : ""}${bundleHint ? `\nBACKGROUND:\n${bundleHint}` : ""}`;
   try {
-    const raw = await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript (latest last):\n${ctx}` }], key, model, 250);
+    const raw = await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript (latest last):\n${ctx}` }], key, model, 250, "nav");
     const frame = JSON.parse(raw.slice(raw.indexOf("{"), raw.lastIndexOf("}") + 1));
     if (!frame || typeof frame !== "object" || Array.isArray(frame)) return null;
     return {
@@ -223,7 +235,7 @@ export async function fetchSentiment(ctx: string, key: string, model: string, ho
   const host = hostName.trim() || "the host";
   const sys = `Rate the OTHER participants' current sentiment toward the conversation. Exclude the configured host "${host}" and the transcript alias "You". Output JSON only: {"score": <number -1 to 1, negative=hostile/cold, 0=neutral, positive=warm/enthusiastic>, "label": "<their mood in 1-2 words>"}. No prose.`;
   try {
-    const raw = await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript (latest last):\n${ctx}` }], key, model, 60);
+    const raw = await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript (latest last):\n${ctx}` }], key, model, 60, "sentiment");
     const value = modelJsonObject(raw);
     if (!value || typeof value.score !== "number" || !Number.isFinite(value.score) || typeof value.label !== "string") return null;
     return { score: Math.max(-1, Math.min(1, value.score)), label: value.label.trim().slice(0, 24) };
@@ -236,7 +248,7 @@ export async function fetchIntentions(ctx: string, key: string, model: string, h
 {"items":[{"id":<existing id to refine, or null for new>,"side":"<speaker name>","text":"<under 20 words>","kind":"intention|assumption"}]}
 Infer only what the transcript supports; at most 2 per person; return only new or refined items. Never include items marked "you".
 ALREADY LISTED: ${JSON.stringify(existing.map(i => ({ id: i.id, side: i.side, text: i.text, source: i.source })))}${removed.length ? `\nREMOVED BY THE HOST (never propose these again): ${JSON.stringify(removed)}` : ""}`;
-  try { return parseIntentions(await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript (latest last):\n${ctx}` }], key, model, 500)); }
+  try { return parseIntentions(await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript (latest last):\n${ctx}` }], key, model, 500, "intentions")); }
   catch { return []; }
 }
 
@@ -247,8 +259,8 @@ export async function fetchThreeQuestions(ctx: string, key: string, model: strin
 Mark every listed intention exactly once. Do not restate the transcript.
 INTENTIONS: ${JSON.stringify(intentions.map(i => ({ id: i.id, side: i.side, text: i.text, kind: i.kind })))}`;
   try {
-    const res = parseClose(await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript:\n${ctx}` }], key, model, 900));
-    if (!res && !aiState) setAiState("AI reply was unreadable"); // a failed call already set its own banner
+    const res = parseClose(await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript:\n${ctx}` }], key, model, 900, "close"));
+    if (!res) unreadable("close");
     return res;
   } catch { return null; }
 }
@@ -303,9 +315,9 @@ Read the latest transcript, then return ONLY changes:
 Each item: {"id":<existing id or null>,"type":"<type>","text":"<under 16 words>","quote":"<exact transcript phrase>","rank":<n>}. A done update needs only "id", "status", "outcome".
 Respond ONLY with {"items":[...]} (plus "order" and "summary" when they changed). No prose, no markdown.`;
   try {
-    const raw = await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript (latest last):\n${ctx}` }], key, model, 900);
+    const raw = await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript (latest last):\n${ctx}` }], key, model, 900, "feed");
     const value = modelJsonObject(raw);
-    if (!value || !Array.isArray(value.items)) { if (!aiState) setAiState("AI reply was unreadable"); return null; }
+    if (!value || !Array.isArray(value.items)) { unreadable("feed"); return null; }
     const order = Array.isArray(value.order) && value.order.every((id: any) => Number.isInteger(id)) ? (value.order as number[]) : null;
     const kept: { type?: FeedType; text: string }[] = [...existing];
     let added = 0;
@@ -362,7 +374,7 @@ Read the latest transcript, then return ONLY changes:
 - "current": the id of the "active" node ("current" may be a temporary id).
 Respond ONLY with {"nodes":[{"id":<id|-1|null>,"label":"...","parent":<id|-1|null>,"state":"..."}],"current":<id|null>}. No prose.`;
   try {
-    const raw = await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript (latest last):\n${ctx}` }], key, model, 700);
+    const raw = await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript (latest last):\n${ctx}` }], key, model, 700, "graph");
     const value = modelJsonObject(raw);
     if (!value || !Array.isArray(value.nodes)) return null;
     const nodes = value.nodes
@@ -385,13 +397,16 @@ export async function streamLiveAnswer(
   onDelta: (partial: string) => void, signal?: AbortSignal,
 ): Promise<string> {
   const sys = `You are Robin's live meeting copilot. Always draft, in Robin's own first-person voice, the single best thing Robin could say right now — ready to read aloud (1-3 sentences). Frame everything from Robin's perspective. Look at the most recent turns: if someone asked Robin something, answer it directly; otherwise proactively draft the line that best steers the conversation toward Robin's stated goal. Always produce a usable response — never decline, never output a dash or placeholder. No preamble, no labels.${prev ? `\nYOUR CURRENT DRAFT (already on Robin's screen):\n${prev}\nStability matters more than novelty: if that draft is still the right thing to say, repeat it VERBATIM. Only rewrite it when the conversation has genuinely moved past it.` : ""}${context ? ` Context: ${context}` : ""}`;
-  const r = await fetch("/api/ai/stream", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model, messages: [{ role: "system", content: sys }, { role: "user", content: `Transcript:\n${ctx}` }], maxTokens: 400, temperature: 0.7 }),
-    signal,
-  });
-  if (!r.ok || !r.body) return "";
+  let r: Response;
+  try {
+    r = await fetch("/api/ai/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, messages: [{ role: "system", content: sys }, { role: "user", content: `Transcript:\n${ctx}` }], maxTokens: 400, temperature: 0.7 }),
+      signal,
+    });
+  } catch (e) { if (!signal?.aborted) setAiState("stream", "AI unreachable"); throw e; } // Stop / a newer draft aborts on purpose
+  if (!r.ok || !r.body) { setAiState("stream", `AI stream failed (HTTP ${r.status})`); return ""; }
   const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = ""; let full = "";
   try {
     for (;;) {
@@ -406,15 +421,17 @@ export async function streamLiveAnswer(
         try { const j = JSON.parse(data); const d = j.choices?.[0]?.delta?.content || ""; if (d) { full += d; onDelta(full); } } catch { /* keepalive / partial frame */ }
       }
     }
-  } finally { try { await reader.cancel(); } catch { /* already closed */ } }
+  } catch (e) { if (!signal?.aborted) setAiState("stream", "AI stream interrupted"); throw e; }
+  finally { try { await reader.cancel(); } catch { /* already closed */ } }
+  setAiState("stream", "");
   return full.trim();
 }
 
 export async function proposeModes(ctx: string, key: string, model: string): Promise<{ label: string; context: string }[]> {
   const sys = `You are configuring a real-time meeting copilot. From the transcript, infer the meeting type without assuming it is a sales call. Propose up to 4 distinct meeting-type labels, each with a one-sentence neutral operating instruction. Respond ONLY as a JSON array: [{"label":"...","context":"..."}].`;
-  const raw = await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript:\n${ctx}` }], key, model);
+  const raw = await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript:\n${ctx}` }], key, model, 400, "modes");
   const arr = modelJsonArray(raw);
-  if (!arr) return [];
+  if (!arr) { unreadable("modes"); return []; }
   try {
     return arr.filter((x: any) => x?.label && x?.context).slice(0, 4).map((x: any) => ({ label: String(x.label), context: String(x.context) }));
   } catch { return []; }

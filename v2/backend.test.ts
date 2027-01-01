@@ -1,7 +1,7 @@
 // Pins the pure LLM-output parsers and the shell escaper in v2/backend.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { __test, callAI, connectLive, fetchFeed, fetchKeys, fetchTurnProbability, fetchThreeQuestions, onAiState } from "./backend.ts";
+import { __test, callAI, connectLive, fetchFeed, fetchKeys, fetchTurnProbability, fetchThreeQuestions, fetchSentiment, onAiState, resetAiState, proposeModes, streamLiveAnswer } from "./backend.ts";
 
 const { modelJsonArray, modelJsonObject, shq } = __test;
 
@@ -228,10 +228,10 @@ test("AI failures reach onAiState: HTTP error, empty reply, unreadable feed repl
   const reply = (content: string, status = 200) => async () => new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status });
   try {
     globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: "bad slug" } }), { status: 404 });
-    await callAI([{ role: "user", content: "x" }], "", "m");
+    await callAI([{ role: "user", content: "x" }], "", "m", 400, "feed");
     assert.match(states.at(-1)!, /HTTP 404/);
     globalThis.fetch = reply("");
-    await callAI([{ role: "user", content: "x" }], "", "m");
+    await callAI([{ role: "user", content: "x" }], "", "m", 400, "feed");
     assert.match(states.at(-1)!, /empty/i);
     globalThis.fetch = reply("not json at all");
     assert.equal(await fetchFeed("ctx", "", opts, "m", []), null);
@@ -256,3 +256,79 @@ test("an unreadable close reply shows the AI-failure banner; a good one clears i
     assert.equal(states.at(-1), "");
   } finally { off(); globalThis.fetch = original; }
 });
+
+// ── #44: AI-failure banner follow-ups ─────────────────────────────────
+const chatReply = (content: string) => async () => new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
+async function withBanner(fn: (states: string[]) => Promise<void>) {
+  const original = globalThis.fetch;
+  const states: string[] = [];
+  const off = onAiState(msg => states.push(msg));
+  try { await fn(states); } finally { off(); globalThis.fetch = original; }
+}
+
+test("a stream HTTP failure and a network failure show the banner; a finished stream clears it", () => withBanner(async states => {
+  globalThis.fetch = async () => new Response("nope", { status: 502 });
+  assert.equal(await streamLiveAnswer("ctx", "", "", "m", "", () => {}), "");
+  assert.match(states.at(-1)!, /HTTP 502/);
+  globalThis.fetch = async () => { throw new TypeError("fetch failed"); };
+  await assert.rejects(streamLiveAnswer("ctx", "", "", "m", "", () => {}));
+  assert.match(states.at(-1)!, /unreachable/i);
+  globalThis.fetch = async () => new Response('data: {"choices":[{"delta":{"content":"hi"}}]}\n\ndata: [DONE]\n\n', { status: 200 });
+  assert.equal(await streamLiveAnswer("ctx", "", "", "m", "", () => {}), "hi");
+  assert.equal(states.at(-1), "");
+}));
+
+test("aborting a stream (Stop, a superseding draft) never shows the banner", () => withBanner(async states => {
+  const controller = new AbortController();
+  globalThis.fetch = async (_url, init) => new Promise<Response>((_res, rej) => init?.signal?.addEventListener("abort", () => rej(new DOMException("aborted", "AbortError"))));
+  const pending = streamLiveAnswer("ctx", "", "", "m", "", () => {}, controller.signal);
+  controller.abort();
+  await assert.rejects(pending);
+  assert.deepEqual(states, []);
+}));
+
+test("proposeModes with an unreadable reply shows the banner", () => withBanner(async states => {
+  globalThis.fetch = chatReply("sorry, no json");
+  assert.deepEqual(await proposeModes("ctx", "", "m"), []);
+  assert.match(states.at(-1)!, /unreadable/i);
+  globalThis.fetch = chatReply('[{"label":"Demo","context":"Show the product."}]');
+  assert.equal((await proposeModes("ctx", "", "m")).length, 1);
+  assert.equal(states.at(-1), "");
+}));
+
+test("a success of another call kind does not clear a failure banner; the same kind does", () => withBanner(async states => {
+  globalThis.fetch = chatReply("not json at all");
+  await fetchFeed("ctx", "", FEED_OPTS, "m", []);
+  assert.match(states.at(-1)!, /unreadable/i);
+  globalThis.fetch = chatReply('{"score":0.2,"label":"warm"}');
+  assert.ok(await fetchSentiment("ctx", "", "m"));
+  assert.match(states.at(-1)!, /unreadable/i); // sentiment is fine, the feed is still broken
+  globalThis.fetch = chatReply('{"items":[]}');
+  await fetchFeed("ctx", "", FEED_OPTS, "m", []);
+  assert.equal(states.at(-1), "");
+}));
+
+test("a stream that dies halfway shows the banner; an abort mid-read does not", () => withBanner(async states => {
+  const dying = (err: Error) => async () => new Response(new ReadableStream({
+    start(c) { c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n')); },
+    pull() { throw err; },
+  }), { status: 200 });
+  globalThis.fetch = dying(new TypeError("connection reset"));
+  await assert.rejects(streamLiveAnswer("ctx", "", "", "m", "", () => {}));
+  assert.match(states.at(-1)!, /interrupted/i);
+  resetAiState();
+  states.length = 0;
+  const controller = new AbortController();
+  globalThis.fetch = dying(new DOMException("aborted", "AbortError"));
+  controller.abort();
+  await assert.rejects(streamLiveAnswer("ctx", "", "", "m", "", () => {}, controller.signal));
+  assert.deepEqual(states, []);
+}));
+
+test("resetAiState clears a failure left over from the last meeting", () => withBanner(async states => {
+  globalThis.fetch = chatReply("not json at all");
+  await fetchFeed("ctx", "", FEED_OPTS, "m", []);
+  assert.match(states.at(-1)!, /unreadable/i);
+  resetAiState();
+  assert.equal(states.at(-1), "");
+}));

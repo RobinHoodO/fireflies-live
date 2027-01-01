@@ -125,3 +125,23 @@ test("restoreIntentions keeps only well-formed items and fixes bad kind or serve
   assert.deepEqual(out, [{ id: 1, side: "A", text: "t", kind: "intention", source: "ai" }]);
   assert.deepEqual(restoreIntentions("junk"), []);
 });
+
+test("request guard: isCurrent reads the counter of its own kind", () => {
+  const g = createRequestGuard();
+  const close = g.begin("close");
+  const refine = g.begin("refine");
+  g.begin("refine"); // a newer refine replaces only the refine
+  assert.equal(g.isCurrent("refine", refine), false);
+  assert.equal(g.isCurrent("close", close), true);
+  const close2 = g.begin("close");
+  assert.equal(g.isCurrent("close", close), false);
+  assert.equal(g.isCurrent("close", close2), true);
+  assert.equal(g.isCurrent("refine", g.begin("refine")), true); // a current refine is current, whatever the close counter says
+});
+
+test("request guard: a refine already in flight is stale once a close starts", () => {
+  const g = createRequestGuard();
+  const refine = g.begin("refine");
+  g.begin("close");
+  assert.equal(g.isCurrent("refine", refine), false);
+});

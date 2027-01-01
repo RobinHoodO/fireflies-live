@@ -63,7 +63,8 @@ export type RequestKind = "close" | "refine";
 export function createRequestGuard() {
   const seq: Record<RequestKind, number> = { close: 0, refine: 0 };
   return {
-    begin: (k: RequestKind) => ++seq[k],
+    // A close supersedes any refine in flight: a late refine must not add unmarked items.
+    begin: (k: RequestKind) => { if (k === "close") seq.refine++; return ++seq[k]; },
     isCurrent: (k: RequestKind, token: number) => seq[k] === token,
     reset: () => { seq.close++; seq.refine++; },
   };

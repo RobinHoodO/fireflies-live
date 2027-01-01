@@ -145,6 +145,10 @@ export function anchorFor(item: FeedItem, nodes: GraphNode[], tipId: number | nu
 // Lower case, straight quotes, dashes and punctuation gone, one space between words.
 const words = (s: string) => s.toLowerCase().replace(/[‘’ʼ]/g, "'").replace(/[-‐-―]/g, " ").replace(/[^\p{L}\p{N}\s]/gu, "").split(/\s+/).filter(Boolean);
 
+// A dropped negation flips the meaning ("we can start" vs "we can't start"): never forgivable.
+// `words` has already stripped the apostrophe, so "can't" is "cant" here.
+const NEGATION = /^(not|no|never|cannot|(ca|wo|do|did|does|is|are|was|were|have|has|had|should|would|could|need|must|ain)nt)$/;
+
 // Does the model's quote really come from the transcript window? Tolerant: a 5+ word
 // quote may miss one word; the rest must sit in order inside a span just a bit longer.
 export function quoteInWindow(quote: string, window: string): boolean {
@@ -156,7 +160,7 @@ export function quoteInWindow(quote: string, window: string): boolean {
     let at = 0, skipped = 0;
     for (let j = i; j < Math.min(w.length, i + q.length + 2) && at < q.length; j++) {
       if (w[j] === q[at]) at++;
-      else if (q.length - need > skipped && w[j] === q[at + 1]) { skipped++; at += 2; }
+      else if (q.length - need > skipped && w[j] === q[at + 1] && !NEGATION.test(q[at])) { skipped++; at += 2; }
     }
     if (at - skipped >= need) return true;
   }

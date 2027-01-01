@@ -13,7 +13,7 @@ import {
   type Message,
 } from "./data";
 import {
-  fetchKeys, fetchMeetings, callAI, onAiState, fetchFeed, fetchGraph, streamLiveAnswer, streamPI, proposeModes,
+  fetchKeys, fetchMeetings, callAI, onAiState, resetAiState, fetchFeed, fetchGraph, streamLiveAnswer, streamPI, proposeModes,
   connectLive, connectDemo, fileMeeting, checkpointMeeting, beaconMeetingCheckpoint, listInterruptedMeetings, recoverInterruptedMeeting, discardInterruptedMeeting,
   fetchNavFrame, fetchSentiment, fetchIntentions, fetchThreeQuestions, fetchContext, fetchTurnProbability, AGENDA_TYPES, FEED_TYPES, MODE_CONTEXT,
   type Meeting, type InterruptedMeeting, type ConnStatus, type NavFrame, type SentimentPoint, type Constellation, type FeedType, type FeedResult,
@@ -323,10 +323,10 @@ export default function App() {
     ping(); const id = setInterval(ping, 5000);
     return () => { alive = false; clearInterval(id); };
   }, []);
-  // 30s: only consumer is the rel() "2m ago" labels — 5s granularity bought
-  // nothing and re-rendered the tree 6× as often while idle.
   const [aiErr, setAiErr] = useState("");
   useEffect(() => onAiState(setAiErr), []);
+  // 30s: only consumer is the rel() "2m ago" labels — 5s granularity bought
+  // nothing and re-rendered the tree 6× as often while idle.
   useEffect(() => { const id = setInterval(() => force(n => n + 1), 30000); return () => clearInterval(id); }, []);
   // Armed reset disarms itself — no lingering one-click wipe.
   useEffect(() => { if (!resetArmed) return; const id = setTimeout(() => setResetArmed(false), 4000); return () => clearTimeout(id); }, [resetArmed]);
@@ -675,6 +675,7 @@ export default function App() {
   // Everything that belongs to ONE conversation. Shared by "connect to a new
   // meeting" and the Reset button.
   const clearMeetingState = () => {
+    resetAiState();
     setLines([]); setFeed([]); setSentiments([]); setIntentions([]); setCloseRes(null); setClosing(false); setIntentInput(""); setRemovedIntents([]); intentIdRef.current = 0; intentGuardRef.current.reset(); lastIntentRef.current = 0; setFeedInput(""); setLiveAnswer(""); setNavFrame(null);
     setGraph([]); setGraphCurrent(null); setPickedNode(null); graphSeqRef.current++; lastGraphRef.current = 0; graphIdRef.current = 1;
     navSeqRef.current++; feedSeqRef.current++; sentimentSeqRef.current++;
@@ -771,7 +772,7 @@ export default function App() {
     if (!orKey) { setMessages(prev => [...prev, { id: id + 1, role: "agent", text: "AI offline — set OPENROUTER_API." }]); return; }
     setThinking(true);
     try {
-      const resp = await callAI([{ role: "system", content: `You are a meeting assistant. Answer concisely.${chatContext ? ` ${chatContext}` : ""}` }, { role: "user", content: `Transcript:\n${getCtx()}\n\nUser: ${v}` }], orKey, model, 2000);
+      const resp = await callAI([{ role: "system", content: `You are a meeting assistant. Answer concisely.${chatContext ? ` ${chatContext}` : ""}` }, { role: "user", content: `Transcript:\n${getCtx()}\n\nUser: ${v}` }], orKey, model, 2000, "chat");
       setMessages(prev => [...prev, { id: id + 1, role: "agent", text: resp }]);
     } catch { setMessages(prev => [...prev, { id: id + 1, role: "agent", text: "AI unavailable." }]); }
     setThinking(false);
