@@ -70,12 +70,13 @@ export async function replay(turns, { model, model_name = FEED_MODEL, maxPulses 
   const latenciesMs = [];
   let offered = 0;
   let dropped = 0;
+  const causes = { nearDupe: 0, maxPerPulse: 0, noQuote: 0 }; // filled by fetchFeed; another copy of it may not fill it
   try {
     for (const i of pulseSchedule(turns, { pulseSecs, maxPulses })) {
       if (shouldStop()) break;
       const ctx = transcriptContext(turns.slice(0, i + 1), WINDOW_LINES);
       const started = performance.now();
-      const result = await feedFn(ctx, "stub", OPTS, model_name, feed.map(f => ({ ...f, votes: 0, source: "ai" })));
+      const result = await feedFn(ctx, "stub", OPTS, model_name, feed.map(f => ({ ...f, votes: 0, source: "ai" })), causes);
       latenciesMs.push(performance.now() - started);
       dropped += Math.max(0, offered - (result?.items?.length ?? 0)); // items the model sent that fetchFeed did not keep
       for (const u of result?.items ?? []) {
@@ -85,7 +86,7 @@ export async function replay(turns, { model, model_name = FEED_MODEL, maxPulses 
       }
     }
   } finally { globalThis.fetch = realFetch; }
-  return { ...scoreFeed({ items: feed, durationSec: turns.at(-1)?.t ?? 0, latenciesMs }), pulses: latenciesMs.length, dropped };
+  return { ...scoreFeed({ items: feed, durationSec: turns.at(-1)?.t ?? 0, latenciesMs }), pulses: latenciesMs.length, dropped, droppedBy: { ...causes, other: dropped - causes.nearDupe - causes.maxPerPulse - causes.noQuote } };
 }
 
 // CLI: node server/replay.mjs <transcript.json>. The file holds `turns` and `stub`
