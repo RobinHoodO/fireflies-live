@@ -15,9 +15,10 @@ import {
 import {
   fetchKeys, fetchMeetings, callAI, onAiState, fetchFeed, fetchGraph, streamLiveAnswer, streamPI, proposeModes,
   connectLive, connectDemo, fileMeeting, checkpointMeeting, beaconMeetingCheckpoint, listInterruptedMeetings, recoverInterruptedMeeting, discardInterruptedMeeting,
-  fetchNavFrame, fetchSentiment, fetchContext, fetchTurnProbability, AGENDA_TYPES, FEED_TYPES, MODE_CONTEXT,
+  fetchNavFrame, fetchSentiment, fetchIntentions, fetchThreeQuestions, fetchContext, fetchTurnProbability, AGENDA_TYPES, FEED_TYPES, MODE_CONTEXT,
   type Meeting, type InterruptedMeeting, type ConnStatus, type NavFrame, type SentimentPoint, type Constellation, type FeedType, type FeedResult,
 } from "./backend";
+import { mergeIntentions, applyMarks, sideTally, createRequestGuard, restoreClose, restoreIntentions, normText, type Intention, type CloseResult, type Served } from "./intentions";
 import { packSession, unpackSession, shouldAutoResume } from "./session";
 import { prioritize, applyOrder, insertAt, sortFeed, matchesFilter, anchorFor, isOpenPossibility, isNearDupe, garbledSpeakers, transcriptContext, POSSIBILITY_TYPES, FEED_SORTS, type FeedItem, type FeedSort } from "./feed";
 import { shouldConsultJev, clearsTurnBar, isHostSpeaker } from "./turn";
@@ -170,6 +171,17 @@ export default function App() {
   });
   const [navBusy, setNavBusy] = useState(false);
   const [sentiments, setSentiments] = useState<SentimentPoint[]>([]);
+  const [intentions, setIntentions] = useState<Intention[]>(() => restoreIntentions(SESSION.intentions));
+  const [closeRes, setCloseRes] = useState<CloseResult | null>(() => restoreClose(SESSION.closeRes));
+  const [closing, setClosing] = useState(false);
+  const [intentInput, setIntentInput] = useState("");
+  // Texts the host removed (normalised): the AI may not propose them again.
+  const [removedIntents, setRemovedIntents] = useState<string[]>(() => Array.isArray(SESSION.removedIntents) ? SESSION.removedIntents.filter((t: any) => typeof t === "string").slice(-50) : []);
+  // Ids only go up, so a slow refine holding a removed id can never hit a newer item.
+  const intentIdRef = useRef(Math.max(Number.isInteger(SESSION.nextIntentId) ? SESSION.nextIntentId : 0, ...intentions.map(i => i.id)));
+  const newIntentId = () => ++intentIdRef.current;
+  const removedRef = useRef(removedIntents); removedRef.current = removedIntents; // read at reply time, not request time
+  const lastIntentRef = useRef(0); const intentGuardRef = useRef(createRequestGuard()); const intentionsRef = useRef(intentions); intentionsRef.current = intentions;
   // EXPERIMENT: conversation map.
   const [graph, setGraph] = useState<GraphNode[]>(() => graftOrphans(Array.isArray(SESSION.graph) ? SESSION.graph
     .filter((n: any) => n && typeof n.id === "number" && typeof n.label === "string" && typeof n.t === "number" && (n.parent === null || typeof n.parent === "number") && GRAPH_STATES.includes(n.state))
@@ -231,7 +243,7 @@ export default function App() {
       // Chat/PI logs are the only unbounded fields (PI output can be 200KB per
       // run) — cap what's persisted so a long meeting can't blow the
       // localStorage quota and silently stop persistence.
-      const core = { lines, feed, graph, graphCurrent, navFrame, selectedMeeting, constellation, status, recordSessionId: recordSessionRef.current };
+      const core = { lines, feed, intentions, closeRes, removedIntents, nextIntentId: intentIdRef.current, graph, graphCurrent, navFrame, selectedMeeting, constellation, status, recordSessionId: recordSessionRef.current };
       const trim = (ms: Message[], n: number) => ms.slice(-n).map(m => m.text.length > 20_000 ? { ...m, text: `${m.text.slice(0, 20_000)}\n…[truncated]` } : m);
       try { localStorage.setItem("fl-session", packSession({ ...core, messages: trim(messages, 200), piMessages: trim(piMessages, 60) }, Date.now())); }
       catch { try { localStorage.setItem("fl-session", packSession(core, Date.now())); } catch { /* storage unavailable */ } }
@@ -239,7 +251,7 @@ export default function App() {
     const id = setTimeout(write, 1000);
     window.addEventListener("pagehide", write);
     return () => { clearTimeout(id); window.removeEventListener("pagehide", write); };
-  }, [lines, feed, graph, graphCurrent, messages, piMessages, navFrame, selectedMeeting, constellation, status]);
+  }, [lines, feed, intentions, closeRes, removedIntents, graph, graphCurrent, messages, piMessages, navFrame, selectedMeeting, constellation, status]);
 
   // Auto-resume: if the page reloaded seconds ago mid-call, reconnect to the same
   // meeting WITHOUT clearing restored state (startConnection would wipe it).
@@ -363,6 +375,43 @@ export default function App() {
       applyFeedResult(result);
     }).catch(() => {});
   }, [lines, flags, orKey, pulseContext, fastModel, rateSecs, status, goal, constellation, selectedMeeting]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── intentions: inferred early, then refined every 2 min until the close ──
+  useEffect(() => {
+    if (!flags.autosuggest || !orKey || lines.length < 4 || status !== "connected" || closeRes || closing) return;
+    const now = Date.now();
+    if (now - lastIntentRef.current < 120_000) return;
+    lastIntentRef.current = now;
+    const token = intentGuardRef.current.begin("refine");
+    fetchIntentions(transcriptContext(lines, 40), orKey, fastModel, resolvedHost, intentionsRef.current, removedIntents).then(updates => {
+      if (!intentGuardRef.current.isCurrent("refine", token) || !updates.length) return; // stale, or nothing new
+      setIntentions(prev => mergeIntentions(prev, updates, { removed: removedRef.current, newId: newIntentId }));
+    });
+  }, [lines, flags, orKey, fastModel, status, closeRes, closing]); // eslint-disable-line react-hooks/exhaustive-deps
+  const addIntention = () => {
+    const text = intentInput.trim(); if (!text) return;
+    setIntentions(prev => [...prev, { id: newIntentId(), side: resolvedHost, text, kind: "intention", source: "you" }]);
+    setIntentInput("");
+  };
+  const editIntention = (id: number, text: string) => setIntentions(prev => prev.map(i => i.id === id ? { ...i, text, source: "you" as const } : i));
+  const markIntention = (id: number, served: Served | undefined) => setIntentions(prev => prev.map(i => i.id === id ? { ...i, served } : i));
+  const closeMeeting = async () => {
+    if (closing || !orKey || lines.length === 0) return;
+    setClosing(true);
+    const guard = intentGuardRef.current;
+    const token = guard.begin("close"); // a reset or a newer close bumps it; a refine does not
+    try {
+      const res = await fetchThreeQuestions(getCtx(), orKey, model, resolvedHost, intentions);
+      if (!guard.isCurrent("close", token) || !res) return; // stale, or the AI-failure banner says why
+      setCloseRes(res); setIntentions(prev => applyMarks(prev, res.marks));
+    } finally {
+      if (guard.isCurrent("close", token)) setClosing(false); // a reset already cleared it
+    }
+  };
+  const removeIntention = (i: Intention) => {
+    setRemovedIntents(prev => [...prev.filter(t => t !== normText(i.text)), normText(i.text)].slice(-50));
+    setIntentions(prev => prev.filter(x => x.id !== i.id));
+  };
 
   // ── karaoke script following ────────────────────────────────────
   useEffect(() => {
@@ -626,7 +675,7 @@ export default function App() {
   // Everything that belongs to ONE conversation. Shared by "connect to a new
   // meeting" and the Reset button.
   const clearMeetingState = () => {
-    setLines([]); setFeed([]); setSentiments([]); setFeedInput(""); setLiveAnswer(""); setNavFrame(null);
+    setLines([]); setFeed([]); setSentiments([]); setIntentions([]); setCloseRes(null); setClosing(false); setIntentInput(""); setRemovedIntents([]); intentIdRef.current = 0; intentGuardRef.current.reset(); lastIntentRef.current = 0; setFeedInput(""); setLiveAnswer(""); setNavFrame(null);
     setGraph([]); setGraphCurrent(null); setPickedNode(null); graphSeqRef.current++; lastGraphRef.current = 0; graphIdRef.current = 1;
     navSeqRef.current++; feedSeqRef.current++; sentimentSeqRef.current++;
     setNavBusy(false); lastNavRef.current = 0; lastSentimentRef.current = 0; lastFeedRef.current = 0; feedSummaryRef.current = ""; lastAnswerRef.current = 0; sidRef.current = 1;
@@ -827,6 +876,8 @@ export default function App() {
       `Status: ${statusLabel}`,
       `\n## Transcript\n${transcript}`,
       agendaMd ? `\n## Agenda (priority order)\n${agendaMd}` : "",
+      intentions.length ? `\n## Intentions\n${intentions.map(i => `- **${i.side}** (${i.kind}${i.source === "you" ? ", yours" : ""}): ${i.text}${i.served ? ` — ${i.served}` : ""}`).join("\n")}` : "",
+      closeRes ? `\n## The three questions\n**Intentions served:** ${closeRes.sides.map(x => `${x.side}: ${x.summary}`).join(" · ") || "see above"}\n\n**Emotional arc:** ${closeRes.arc}\n\n**Metaphor:** ${closeRes.metaphor}` : "",
       graph.length ? `\n## Conversation map\n${layoutMycelium(graph).sort((a, b) => a.depth - b.depth || a.angle - b.angle).map(n => `${"  ".repeat(n.depth)}- ${n.label} — ${n.state}`).join("\n")}\n\nBranches not taken: ${graph.filter(n => n.state === "open").map(n => n.label).join(" · ") || "none"}` : "",
       `\n## Live Feed\n${liveFeed}`,
       liveAnswer ? `\n## Question Mode Draft\n${liveAnswer}` : "",
@@ -1303,11 +1354,49 @@ export default function App() {
     </section>
   );
 
+  const SERVED: { id: Served; label: string; color: string }[] = [{ id: "served", label: "Served", color: "oklch(0.55 0.14 150)" }, { id: "partly", label: "Partly", color: "oklch(0.6 0.13 75)" }, { id: "not", label: "Not served", color: "oklch(0.55 0.16 25)" }];
+  const intentionsPanel = (isConnected || intentions.length > 0 || closeRes) && (
+    <section aria-label="Intentions" style={{ display: "flex", flexDirection: "column", gap: 8, padding: 14, border: `1px solid ${BORDER}`, borderRadius: 13, background: "oklch(0.985 0.004 250)" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, fontWeight: 700, color: "oklch(0.35 0.02 255)" }}>
+        <span>🎯 Intentions</span>
+      </div>
+      {intentions.length === 0 && <div style={{ fontSize: 12.5, color: "oklch(0.6 0.015 255)", lineHeight: 1.5 }}>Nothing yet. The AI infers each side's intentions from the first minutes, or add your own.</div>}
+      {intentions.map(i => (
+        <div key={i.id} style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13, lineHeight: 1.45 }}>
+          <div style={{ display: "flex", gap: 6, alignItems: "baseline" }}>
+            <span style={{ fontWeight: 700, color: speakerColor(i.side), flex: "0 0 auto" }}>{i.side}</span>
+            <span style={{ fontSize: 11, color: "oklch(0.6 0.015 255)", flex: "0 0 auto" }}>{i.kind === "assumption" ? "assumes" : i.source === "you" ? "yours" : "wants"}</span>
+            <input aria-label={`Edit ${i.side} ${i.kind}`} value={i.text} onChange={e => editIntention(i.id, e.target.value)} className="fl-focus" style={{ flex: "1 1 auto", minWidth: 0, border: "none", background: "transparent", fontFamily: "inherit", fontSize: 13, color: "oklch(0.32 0.018 255)", padding: 0 }} />
+            <button onClick={() => removeIntention(i)} title="Remove" aria-label="Remove" style={{ border: "none", background: "transparent", color: "oklch(0.6 0.015 255)", cursor: "pointer", fontSize: 14, padding: 0 }}>×</button>
+          </div>
+          {(closeRes || i.served) && <div style={{ display: "flex", gap: 5 }}>{SERVED.map(o => (
+            <button key={o.id} onClick={() => markIntention(i.id, i.served === o.id ? undefined : o.id)} aria-pressed={i.served === o.id} style={{ padding: "2px 9px", borderRadius: 99, border: `1px solid ${i.served === o.id ? o.color : BORDER}`, background: i.served === o.id ? o.color : "#fff", color: i.served === o.id ? "#fff" : "oklch(0.45 0.02 255)", fontFamily: "inherit", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>{o.label}</button>
+          ))}</div>}
+        </div>
+      ))}
+      <div style={{ display: "flex", gap: 6 }}>
+        <input value={intentInput} onChange={e => setIntentInput(e.target.value)} onKeyDown={e => { if (e.key === "Enter") addIntention(); }} placeholder="Add your own intention…" aria-label="Add an intention" className="fl-focus" style={{ flex: "1 1 auto", minWidth: 0, padding: "7px 10px", border: `1px solid ${BORDER}`, borderRadius: 9, fontFamily: "inherit", fontSize: 12.5, outline: "none" }} />
+        <button onClick={addIntention} className="fl-hover-soft" style={{ padding: "0 12px", border: `1px solid ${BORDER}`, borderRadius: 9, background: "#fff", fontFamily: "inherit", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Add</button>
+      </div>
+      {lines.length >= 4 && !closeRes && <button onClick={closeMeeting} disabled={closing} className="fl-hover-soft" style={{ alignSelf: "flex-start", padding: "5px 11px", border: `1px solid ${BORDER}`, borderRadius: 9, background: "#fff", fontFamily: "inherit", fontSize: 12, fontWeight: 700, color: "var(--ac-text)", cursor: closing ? "default" : "pointer", opacity: closing ? 0.6 : 1 }}>{closing ? "Closing…" : "Close: three questions"}</button>}
+      {closeRes && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4, paddingTop: 10, borderTop: `1px solid ${BORDER}`, fontSize: 13, lineHeight: 1.5, color: "oklch(0.32 0.018 255)" }}>
+          <div style={{ fontWeight: 700, color: "oklch(0.35 0.02 255)" }}>The three questions</div>
+          <div><b>1. Intentions served</b>{sideTally(intentions).map(t => <div key={t.side}>{t.side}: {t.served} served · {t.partly} partly · {t.not} not{closeRes.sides.find(x => x.side === t.side) ? ` — ${closeRes.sides.find(x => x.side === t.side)!.summary}` : ""}</div>)}</div>
+          <div><b>2. Emotional arc</b><div>{closeRes.arc}</div></div>
+          <div><b>3. Metaphor</b><div>{closeRes.metaphor}</div></div>
+          <button onClick={() => setCloseRes(null)} style={{ alignSelf: "flex-start", border: "none", background: "transparent", color: "var(--ac-text)", fontFamily: "inherit", fontSize: 12, fontWeight: 700, cursor: "pointer", padding: 0 }}>Run again</button>
+        </div>
+      )}
+    </section>
+  );
+
   const sidebarCard = (
     <div className="fl-scroll" style={{ ...cardBase, flex: "1 1 0", minWidth: 380, overflowY: "auto", overflowX: "hidden" }}>
       {/* Centred cap in Chat view — full-width text lines are hard to read (the
           old chat-only view capped at 820). No effect in the split sidebar. */}
       <div style={{ display: "flex", flexDirection: "column", padding: 26, gap: 20, flex: "1 1 auto", minHeight: 0, width: "100%", ...(isChat ? { maxWidth: 1080, margin: "0 auto" } : {}) }}>
+        {intentionsPanel}
         <div style={{ display: "flex", gap: 5, padding: 5, background: "oklch(0.97 0.005 250)", border: "1px solid oklch(0.92 0.006 255)", borderRadius: 13 }}>
           {TABS.map(t => <button key={t.id} onClick={() => setTab(t.id as any)} style={tabBtn(tab === t.id)}><Icon id={t.ic} size={15} />{t.l}</button>)}
         </div>

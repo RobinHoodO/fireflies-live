@@ -1,5 +1,6 @@
 import { GRAPH_STATES, type GraphNodeState } from "./graph.ts";
 import { isNearDupe, quoteInWindow } from "./feed.ts";
+import { parseIntentions, parseClose, type Intention, type IntentionUpdate, type CloseResult } from "./intentions.ts";
 
 // Real backend wiring for the v2 interface (Phase 2).
 // Ported from the original src/App.tsx: key injection, Fireflies meetings + live
@@ -226,6 +227,29 @@ export async function fetchSentiment(ctx: string, key: string, model: string, ho
     const value = modelJsonObject(raw);
     if (!value || typeof value.score !== "number" || !Number.isFinite(value.score) || typeof value.label !== "string") return null;
     return { score: Math.max(-1, Math.min(1, value.score)), label: value.label.trim().slice(0, 24) };
+  } catch { return null; }
+}
+
+export async function fetchIntentions(ctx: string, key: string, model: string, hostName: string, existing: Intention[], removed: string[] = []): Promise<IntentionUpdate[]> {
+  const host = hostName.trim() || "the host";
+  const sys = `You read a live conversation and surface each party's INTENTIONS (what they want out of it) and unspoken ASSUMPTIONS. The host is "${host}" (also "You" in the transcript). Output JSON only:
+{"items":[{"id":<existing id to refine, or null for new>,"side":"<speaker name>","text":"<under 20 words>","kind":"intention|assumption"}]}
+Infer only what the transcript supports; at most 2 per person; return only new or refined items. Never include items marked "you".
+ALREADY LISTED: ${JSON.stringify(existing.map(i => ({ id: i.id, side: i.side, text: i.text, source: i.source })))}${removed.length ? `\nREMOVED BY THE HOST (never propose these again): ${JSON.stringify(removed)}` : ""}`;
+  try { return parseIntentions(await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript (latest last):\n${ctx}` }], key, model, 500)); }
+  catch { return []; }
+}
+
+export async function fetchThreeQuestions(ctx: string, key: string, model: string, hostName: string, intentions: Intention[]): Promise<CloseResult | null> {
+  const host = hostName.trim() || "the host";
+  const sys = `You close a meeting with three questions. The host is "${host}" (also "You" in the transcript). Answer from the transcript and the listed intentions. Output JSON only:
+{"arc":"<the emotional arc, 1-2 sentences, start to end>","metaphor":"<one metaphor for this meeting, under 15 words>","marks":[{"id":<intention id>,"served":"served|partly|not","note":"<under 12 words>"}],"sides":[{"side":"<name>","summary":"<how well that side's intentions were served, 1 sentence>"}]}
+Mark every listed intention exactly once. Do not restate the transcript.
+INTENTIONS: ${JSON.stringify(intentions.map(i => ({ id: i.id, side: i.side, text: i.text, kind: i.kind })))}`;
+  try {
+    const res = parseClose(await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript:\n${ctx}` }], key, model, 900));
+    if (!res && !aiState) setAiState("AI reply was unreadable"); // a failed call already set its own banner
+    return res;
   } catch { return null; }
 }
 
