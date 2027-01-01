@@ -38,7 +38,7 @@ On Thrivbe-1 the three secrets (`FIREFLY_API_KEY`, `OPENROUTER_API_KEY`, `FIREFL
 
 `FIREFLIES_APP_SECRET` never enters the browser. Tailscale Serve strips spoofed identity headers and supplies the authenticated login; only an explicitly allowed login can exchange that identity for the short-lived application session. The processor allowlist is an operational acknowledgement, not a vendor-policy decision made by this repository. Omit a provider until Robin has accepted its data handling; the UI will show the blocked capability. `FIREFLIES_APP_COOKIE_SECURE=1` is mandatory for the approved HTTPS production path; a plain-HTTP deployment cannot use the production policy.
 
-The approved production path is `https://hetzner.tail9908c7.ts.net:8453/`, terminated by Tailscale Serve and available only inside Robin's tailnet. The application backend binds `127.0.0.1:3017`; direct tailnet-IP HTTP access is intentionally removed. The current processor policy is `fireflies` only: Fireflies remains the inbound transcript source, while OpenRouter and every external AI transcript processor remain blocked.
+The approved production path is `https://hetzner.tail9908c7.ts.net:8453/`, terminated by Tailscale Serve and available only inside Robin's tailnet. The application backend binds `127.0.0.1:3017`; direct tailnet-IP HTTP access is intentionally removed. The live processor policy is `fireflies,openrouter,typesafe`: Fireflies is the inbound transcript source, and OpenRouter and Typesafe are allowed AI processors. Any provider not in the list stays blocked.
 
 The checked-in service template binds the Node server to loopback and expects Tailscale Serve to provide private HTTPS. Deployment still requires an explicit service install/restart and Tailscale Serve configuration; the service-user and firewall posture remain separate infrastructure follow-ups.
 
@@ -58,6 +58,10 @@ npm run cleanup:meetings:apply
 ```
 
 The command reads the same env file, reports basenames only, and never deletes a session that lacks a terminal final/discard event. No schedule is installed by this project.
+
+## Replay eval
+
+`node server/replay.mjs <transcript.json>` replays a saved transcript through `fetchFeed` and prints a JSON score: `repeats` (word overlap), `doShare`, `itemsPerMin`, `firstItemSec` and `meanLatencyMs`. The file holds `turns` and a canned `stub` of model replies; see `server/fixtures/replay-sample.json`. It never calls a real model. A run on real transcripts with a real model costs money and uses meeting data, so it needs Robin's approval first.
 
 ## Verification
 

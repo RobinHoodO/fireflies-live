@@ -1,0 +1,42 @@
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { replay, scoreFeed } from "./replay.mjs";
+
+const sample = JSON.parse(readFileSync(fileURLToPath(new URL("./fixtures/replay-sample.json", import.meta.url)), "utf8"));
+const stubModel = () => { let i = 0; return async () => JSON.stringify(sample.stub[i++]); };
+
+test("scoreFeed counts repeats, do share, items per minute and first-item timing", () => {
+  const score = scoreFeed({
+    items: [
+      { text: "What does success look like for the pilot?", type: "ask", at: 0 },
+      { text: "What does success look like for this pilot?", type: "ask", at: 30 },
+      { text: "Send the timeline", type: "do", at: 30 },
+      { text: "Budget noted", type: "note", at: 120 },
+    ],
+    durationSec: 120, latenciesMs: [10, 30],
+  });
+  assert.deepEqual(score, { items: 4, repeats: 1, doShare: 0.25, itemsPerMin: 2, firstItemSec: 0, meanLatencyMs: 20 });
+});
+
+test("scoreFeed of an empty feed is all zeros, no NaN", () => {
+  assert.deepEqual(scoreFeed({ items: [], durationSec: 0, latenciesMs: [] }),
+    { items: 0, repeats: 0, doShare: 0, itemsPerMin: 0, firstItemSec: null, meanLatencyMs: 0 });
+});
+
+test("replay runs the sample through fetchFeed with a stubbed model and scores it", async () => {
+  const score = await replay(sample.turns, { model: stubModel() });
+  assert.equal(score.items, 4);
+  assert.equal(score.repeats, 1);
+  assert.equal(score.doShare, 0.25);
+  assert.equal(score.itemsPerMin, 2);
+  assert.equal(score.firstItemSec, 0);
+});
+
+test("replay restores global fetch and survives a model that fails", async () => {
+  const before = globalThis.fetch;
+  const score = await replay(sample.turns, { model: async () => "not json" });
+  assert.equal(globalThis.fetch, before);
+  assert.equal(score.items, 0);
+});
