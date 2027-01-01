@@ -457,3 +457,28 @@ test("an empty transcript is rejected before any upstream call", async () => {
   });
   assert.equal(calls.length, 0);
 });
+
+// ── issue 25: one content-free log line per AI call ──────────────────────────
+test("each AI call logs status, latency and parse result, never content", async () => {
+  const aiEnv = path.join(dir, "ai-log.env");
+  await writeFile(aiEnv, "OPENROUTER_API_KEY=or-log-key\nFIREFLIES_ALLOWED_DATA_PROCESSORS=openrouter\n");
+  const PROMPT = "PROMPT-CANARY-91", REPLY = "REPLY-CANARY-77";
+  const replies = [
+    new Response(JSON.stringify({ choices: [{ message: { content: REPLY } }] }), { status: 200 }),
+    new Response(JSON.stringify({ choices: [{ message: { content: "" } }] }), { status: 200 }),
+    new Response(`not json ${REPLY}`, { status: 502 }),
+  ];
+  const logs = [];
+  const fetchImpl = async () => replies.shift();
+  await withApi({ envFile: aiEnv, fetchImpl, log: line => logs.push(line) }, async base => {
+    const post = () => fetch(`${base}/api/ai/chat`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ model: "anthropic/test", messages: [{ role: "user", content: PROMPT }] }) });
+    assert.equal((await post()).status, 200);
+    assert.equal((await post()).status, 200);
+    assert.equal((await post()).status, 502);
+  });
+  assert.equal(logs.length, 3);
+  assert.match(logs[0], /^ai status=200 ms=\d+ stream=false parse=ok$/);
+  assert.match(logs[1], /^ai status=200 ms=\d+ stream=false parse=fail$/);
+  assert.match(logs[2], /^ai status=502 ms=\d+ stream=false parse=fail$/);
+  for (const line of logs) assert.ok(!line.includes(PROMPT) && !line.includes(REPLY) && !line.includes("or-log-key"));
+});

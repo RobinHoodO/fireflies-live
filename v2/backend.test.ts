@@ -1,7 +1,7 @@
 // Pins the pure LLM-output parsers and the shell escaper in v2/backend.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { __test, connectLive, fetchFeed, fetchKeys, fetchTurnProbability } from "./backend.ts";
+import { __test, callAI, connectLive, fetchFeed, fetchKeys, fetchTurnProbability, onAiState } from "./backend.ts";
 
 const { modelJsonArray, modelJsonObject, shq } = __test;
 
@@ -139,4 +139,26 @@ test("connectLive disconnect aborts an in-flight transcript stream", async () =>
     assert.equal(aborted, true);
     assert.equal(statuses.at(-1), "disconnected");
   } finally { globalThis.fetch = original; }
+});
+
+test("AI failures reach onAiState: HTTP error, empty reply, unreadable feed reply; success clears", async () => {
+  const original = globalThis.fetch;
+  const states: string[] = [];
+  const off = onAiState(msg => states.push(msg));
+  const opts = { context: "", goal: "", bundleHint: "", meetingTitle: "T", meetingType: "neutral", hostName: "Robin", agenda: false, commands: false };
+  const reply = (content: string, status = 200) => async () => new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status });
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({ error: { message: "bad slug" } }), { status: 404 });
+    await callAI([{ role: "user", content: "x" }], "", "m");
+    assert.match(states.at(-1)!, /HTTP 404/);
+    globalThis.fetch = reply("");
+    await callAI([{ role: "user", content: "x" }], "", "m");
+    assert.match(states.at(-1)!, /empty/i);
+    globalThis.fetch = reply("not json at all");
+    assert.equal(await fetchFeed("ctx", "", opts, "m", []), null);
+    assert.match(states.at(-1)!, /unreadable/i);
+    globalThis.fetch = reply('{"items":[]}');
+    await fetchFeed("ctx", "", opts, "m", []);
+    assert.equal(states.at(-1), "");
+  } finally { off(); globalThis.fetch = original; }
 });

@@ -13,7 +13,7 @@ import {
   type Message,
 } from "./data";
 import {
-  fetchKeys, fetchMeetings, callAI, fetchFeed, fetchGraph, streamLiveAnswer, streamPI, proposeModes,
+  fetchKeys, fetchMeetings, callAI, onAiState, fetchFeed, fetchGraph, streamLiveAnswer, streamPI, proposeModes,
   connectLive, connectDemo, fileMeeting, checkpointMeeting, beaconMeetingCheckpoint, listInterruptedMeetings, recoverInterruptedMeeting, discardInterruptedMeeting,
   fetchNavFrame, fetchSentiment, fetchContext, fetchTurnProbability, AGENDA_TYPES, FEED_TYPES, MODE_CONTEXT,
   type Meeting, type InterruptedMeeting, type ConnStatus, type NavFrame, type SentimentPoint, type Constellation, type FeedType, type FeedResult,
@@ -312,6 +312,8 @@ export default function App() {
   }, []);
   // 30s: only consumer is the rel() "2m ago" labels — 5s granularity bought
   // nothing and re-rendered the tree 6× as often while idle.
+  const [aiErr, setAiErr] = useState("");
+  useEffect(() => onAiState(setAiErr), []);
   useEffect(() => { const id = setInterval(() => force(n => n + 1), 30000); return () => clearInterval(id); }, []);
   // Armed reset disarms itself — no lingering one-click wipe.
   useEffect(() => { if (!resetArmed) return; const id = setTimeout(() => setResetArmed(false), 4000); return () => clearTimeout(id); }, [resetArmed]);
@@ -990,6 +992,7 @@ export default function App() {
             <span style={{ position: "relative", width: 9, height: 9, borderRadius: "50%", background: statusColor }} />
           </span>
           <span style={{ fontSize: 13, fontWeight: 600, color: "oklch(0.4 0.02 255)", whiteSpace: "nowrap" }}>{statusLabel}</span>
+          {isConnected && aiErr && <span role="status" style={{ fontSize: 12.5, fontWeight: 600, color: "oklch(0.55 0.18 25)", whiteSpace: "nowrap" }}>⚠ {aiErr}</span>}
         </div>
         {isConnected && (
           <button onClick={stop} className="fl-hover-soft" style={{ display: "inline-flex", alignItems: "center", gap: 7, padding: "8px 14px", background: "#fff", border: "1px solid oklch(0.9 0.02 25)", borderRadius: 10, color: "oklch(0.55 0.16 25)", fontFamily: "inherit", fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
