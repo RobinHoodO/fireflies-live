@@ -55,7 +55,7 @@ test("a reply with no usage.cost halts the run after that one call", async () =>
 test("max pulses cap: a long meeting gets at most N model calls, last turn included", async () => {
   const { fn, calls } = stubFetch([]);
   const budget = createBudget(100);
-  const score = await replay(turns, { model: openRouterModel({ apiKey: SECRET, budget, fetchImpl: fn }), model_name: "vendor/m", maxPulses: 3, shouldStop: budget.stopped });
+  const score = await replay(turns, { model: openRouterModel({ apiKey: SECRET, budget, fetchImpl: fn }), model_name: "vendor/m", maxPulses: 3, pulseSecs: 0, shouldStop: budget.stopped });
   assert.equal(calls.length, 3);
   assert.equal(score.pulses, 3);
   assert.ok(calls.at(-1).body.messages.at(-1).content.includes("zebra-unique-line-9"));

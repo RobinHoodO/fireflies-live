@@ -17,12 +17,12 @@ test("scoreFeed counts repeats, do share, items per minute and first-item timing
     ],
     durationSec: 120, latenciesMs: [10, 30],
   });
-  assert.deepEqual(score, { items: 4, done: 0, repeats: 1, doShare: 0.25, itemsPerMin: 2, firstItemSec: 0, meanLatencyMs: 20 });
+  assert.deepEqual(score, { items: 4, done: 0, repeats: 1, asks: 2, askRepeats: 1, doShare: 0.25, itemsPerMin: 2, firstItemSec: 0, meanLatencyMs: 20 });
 });
 
 test("scoreFeed of an empty feed is all zeros, no NaN", () => {
   assert.deepEqual(scoreFeed({ items: [], durationSec: 0, latenciesMs: [] }),
-    { items: 0, done: 0, repeats: 0, doShare: 0, itemsPerMin: 0, firstItemSec: null, meanLatencyMs: 0 });
+    { items: 0, done: 0, repeats: 0, asks: 0, askRepeats: 0, doShare: 0, itemsPerMin: 0, firstItemSec: null, meanLatencyMs: 0 });
 });
 
 test("replay runs the sample through fetchFeed with a stubbed model and scores it", async () => {
