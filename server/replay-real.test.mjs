@@ -39,10 +39,17 @@ test("budget stop: no call is made once the next call could pass the budget", as
   assert.equal(score.pulses, 2);
 });
 
-test("a reply with no usage.cost fails closed", async () => {
-  const fn = async () => new Response(JSON.stringify({ choices: [{ message: { content: "{}" } }] }), { status: 200 });
-  const model = openRouterModel({ apiKey: SECRET, budget: createBudget(1), fetchImpl: fn });
+test("a reply with no usage.cost halts the run after that one call", async () => {
+  let calls = 0;
+  const fn = async () => { calls++; return new Response(JSON.stringify({ choices: [{ message: { content: "{}" } }] }), { status: 200 }); };
+  const budget = createBudget(1);
+  const model = openRouterModel({ apiKey: SECRET, budget, fetchImpl: fn });
   await assert.rejects(() => model([], { model: "m" }), /cost/);
+  assert.equal(budget.stopped(), true);
+  const b2 = createBudget(1);
+  const score = await replay(turns, { model: openRouterModel({ apiKey: SECRET, budget: b2, fetchImpl: fn }), model_name: "m", shouldStop: b2.stopped });
+  assert.equal(calls, 2); // one above, one here: the run stopped after its first unpriced call
+  assert.equal(score.pulses, 1);
 });
 
 test("max pulses cap: a long meeting gets at most N model calls, last turn included", async () => {
@@ -68,7 +75,9 @@ test("score output and errors hold no transcript text and no key", async () => {
 test("parseTranscript reads the real layouts into turns", () => {
   const md = "# Title\n\n**Ann B** *[01:05]*: hello there\n**Cy D** *[01:30]*: hi\nnot a turn\n";
   assert.deepEqual(parseTranscript(md), [{ t: 65, speaker: "Ann B", text: "hello there" }, { t: 90, speaker: "Cy D", text: "hi" }]);
+  assert.deepEqual(parseTranscript("**Ann B:** one\n"), [{ t: 0, speaker: "Ann B", text: "one" }]);
   assert.deepEqual(parseTranscript("Ann B: one\nCy D: two\n").map(x => x.text), ["one", "two"]);
   assert.equal(parseTranscript("Ann B: one\nCy D: two\n")[1].t, 5);
+  assert.deepEqual(parseTranscript("**Ann B** [1:05]\nhello\nCy D: hi\nMeeting at 10:30 tomorrow\n").map(x => x.text), ["hello", "hi"]);
   assert.deepEqual(parseTranscript("**Ann B** [1:05]\nhello\nthere\n\n**Cy D** [1:30]\nhi\n"), [{ t: 65, speaker: "Ann B", text: "hello there" }, { t: 90, speaker: "Cy D", text: "hi" }]);
 });
