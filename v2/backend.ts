@@ -273,6 +273,9 @@ export interface FeedResult { items: FeedUpdate[]; order: number[] | null; summa
 
 export interface FeedOpts { context: string; goal: string; bundleHint: string; meetingTitle: string; meetingType: string; hostName: string; agenda: boolean; commands: boolean; summary?: string }
 
+// Optional counters fetchFeed fills when given one: why a new item was dropped.
+export interface FeedDropStats { maxPerPulse: number; noQuote: number; nearDupe: number }
+
 // A new item must quote the transcript window; at most this many per pulse.
 const MAX_NEW_PER_PULSE = 2;
 const MIN_QUOTE_CHARS = 8;
@@ -285,6 +288,7 @@ const squash = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
 export async function fetchFeed(
   ctx: string, key: string, opts: FeedOpts, model: string,
   existing: { id: number; type: FeedType; text: string; done?: boolean; votes: number; source: "ai" | "you"; live?: boolean }[],
+  stats?: FeedDropStats,
 ): Promise<FeedResult | null> {
   // Every open item, so an old one is never re-invented; done ones only as a short tail.
   const open = existing.filter(x => !x.done);
@@ -327,7 +331,10 @@ Respond ONLY with {"items":[...]} (plus "order" and "summary" when they changed)
         if (x.id !== null) return true;
         const type: FeedType = FEED_TYPES.includes(x.type) ? x.type : TYPE_MAP[x.type] ?? "note";
         const quote = typeof x.quote === "string" ? squash(x.quote) : "";
-        if (added >= MAX_NEW_PER_PULSE || quote.length < MIN_QUOTE_CHARS || !quoteInWindow(quote, ctx) || !x.text || isNearDupe(x.text, type, kept as { type: FeedType; text: string }[])) return false;
+        // `stats` (replay eval only) counts why a new item was dropped; no other effect.
+        if (added >= MAX_NEW_PER_PULSE) { if (stats) stats.maxPerPulse++; return false; }
+        if (quote.length < MIN_QUOTE_CHARS || !quoteInWindow(quote, ctx) || !x.text) { if (stats) stats.noQuote++; return false; }
+        if (isNearDupe(x.text, type, kept as { type: FeedType; text: string }[])) { if (stats) stats.nearDupe++; return false; }
         kept.push({ type, text: x.text });
         added++;
         return true;

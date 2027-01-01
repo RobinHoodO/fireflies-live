@@ -67,7 +67,8 @@ test("score output and errors hold no transcript text and no key", async () => {
   const score = await replay(turns, { model: openRouterModel({ apiKey: SECRET, budget, fetchImpl: fn }), model_name: "vendor/m", maxPulses: 2, shouldStop: budget.stopped });
   const out = JSON.stringify({ ...score, spentUsd: budget.spent() });
   assert.ok(!out.includes("zebra") && !out.includes(SECRET));
-  assert.ok(Object.values(score).every(v => v === null || typeof v === "number"));
+  const onlyNumbers = v => v === null || typeof v === "number" || (typeof v === "object" && Object.values(v).every(onlyNumbers));
+  assert.ok(Object.values(score).every(onlyNumbers));
   const bad = openRouterModel({ apiKey: SECRET, budget, fetchImpl: async () => new Response("echo zebra " + SECRET, { status: 500 }) });
   await assert.rejects(() => bad([], { model: "m" }), e => !e.message.includes("zebra") && !e.message.includes(SECRET) && /500/.test(e.message));
 });
