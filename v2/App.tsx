@@ -180,6 +180,7 @@ export default function App() {
   // Ids only go up, so a slow refine holding a removed id can never hit a newer item.
   const intentIdRef = useRef(Math.max(Number.isInteger(SESSION.nextIntentId) ? SESSION.nextIntentId : 0, ...intentions.map(i => i.id)));
   const newIntentId = () => ++intentIdRef.current;
+  const removedRef = useRef(removedIntents); removedRef.current = removedIntents; // read at reply time, not request time
   const lastIntentRef = useRef(0); const intentGuardRef = useRef(createRequestGuard()); const intentionsRef = useRef(intentions); intentionsRef.current = intentions;
   // EXPERIMENT: conversation map.
   const [graph, setGraph] = useState<GraphNode[]>(() => graftOrphans(Array.isArray(SESSION.graph) ? SESSION.graph
@@ -384,7 +385,7 @@ export default function App() {
     const token = intentGuardRef.current.begin("refine");
     fetchIntentions(transcriptContext(lines, 40), orKey, fastModel, resolvedHost, intentionsRef.current, removedIntents).then(updates => {
       if (!intentGuardRef.current.isCurrent("refine", token) || !updates.length) return; // stale, or nothing new
-      setIntentions(prev => mergeIntentions(prev, updates, { removed: removedIntents, newId: newIntentId }));
+      setIntentions(prev => mergeIntentions(prev, updates, { removed: removedRef.current, newId: newIntentId }));
     });
   }, [lines, flags, orKey, fastModel, status, closeRes, closing]); // eslint-disable-line react-hooks/exhaustive-deps
   const addIntention = () => {
