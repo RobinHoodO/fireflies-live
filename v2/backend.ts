@@ -189,6 +189,8 @@ function setAiState(kind: string, msg: string) {
   if (next === aiState) return;
   aiState = next; aiListeners.forEach(fn => fn(next));
 }
+// A new meeting starts healthy: a kind that is no longer called could never clear its own failure.
+export function resetAiState() { aiByKind.clear(); setAiState("", ""); }
 // A reply that parsed to nothing: say so, unless the call itself already failed loudly.
 const unreadable = (kind: string) => { if (!aiByKind.has(kind)) setAiState(kind, "AI reply was unreadable"); };
 
@@ -419,7 +421,8 @@ export async function streamLiveAnswer(
         try { const j = JSON.parse(data); const d = j.choices?.[0]?.delta?.content || ""; if (d) { full += d; onDelta(full); } } catch { /* keepalive / partial frame */ }
       }
     }
-  } finally { try { await reader.cancel(); } catch { /* already closed */ } }
+  } catch (e) { if (!signal?.aborted) setAiState("stream", "AI stream interrupted"); throw e; }
+  finally { try { await reader.cancel(); } catch { /* already closed */ } }
   setAiState("stream", "");
   return full.trim();
 }

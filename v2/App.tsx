@@ -13,7 +13,7 @@ import {
   type Message,
 } from "./data";
 import {
-  fetchKeys, fetchMeetings, callAI, onAiState, fetchFeed, fetchGraph, streamLiveAnswer, streamPI, proposeModes,
+  fetchKeys, fetchMeetings, callAI, onAiState, resetAiState, fetchFeed, fetchGraph, streamLiveAnswer, streamPI, proposeModes,
   connectLive, connectDemo, fileMeeting, checkpointMeeting, beaconMeetingCheckpoint, listInterruptedMeetings, recoverInterruptedMeeting, discardInterruptedMeeting,
   fetchNavFrame, fetchSentiment, fetchIntentions, fetchThreeQuestions, fetchContext, fetchTurnProbability, AGENDA_TYPES, FEED_TYPES, MODE_CONTEXT,
   type Meeting, type InterruptedMeeting, type ConnStatus, type NavFrame, type SentimentPoint, type Constellation, type FeedType, type FeedResult,
@@ -675,6 +675,7 @@ export default function App() {
   // Everything that belongs to ONE conversation. Shared by "connect to a new
   // meeting" and the Reset button.
   const clearMeetingState = () => {
+    resetAiState();
     setLines([]); setFeed([]); setSentiments([]); setIntentions([]); setCloseRes(null); setClosing(false); setIntentInput(""); setRemovedIntents([]); intentIdRef.current = 0; intentGuardRef.current.reset(); lastIntentRef.current = 0; setFeedInput(""); setLiveAnswer(""); setNavFrame(null);
     setGraph([]); setGraphCurrent(null); setPickedNode(null); graphSeqRef.current++; lastGraphRef.current = 0; graphIdRef.current = 1;
     navSeqRef.current++; feedSeqRef.current++; sentimentSeqRef.current++;

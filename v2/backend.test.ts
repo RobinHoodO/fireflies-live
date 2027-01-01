@@ -1,7 +1,7 @@
 // Pins the pure LLM-output parsers and the shell escaper in v2/backend.ts.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { __test, callAI, connectLive, fetchFeed, fetchKeys, fetchTurnProbability, fetchThreeQuestions, fetchSentiment, onAiState, proposeModes, streamLiveAnswer } from "./backend.ts";
+import { __test, callAI, connectLive, fetchFeed, fetchKeys, fetchTurnProbability, fetchThreeQuestions, fetchSentiment, onAiState, resetAiState, proposeModes, streamLiveAnswer } from "./backend.ts";
 
 const { modelJsonArray, modelJsonObject, shq } = __test;
 
@@ -305,5 +305,30 @@ test("a success of another call kind does not clear a failure banner; the same k
   assert.match(states.at(-1)!, /unreadable/i); // sentiment is fine, the feed is still broken
   globalThis.fetch = chatReply('{"items":[]}');
   await fetchFeed("ctx", "", FEED_OPTS, "m", []);
+  assert.equal(states.at(-1), "");
+}));
+
+test("a stream that dies halfway shows the banner; an abort mid-read does not", () => withBanner(async states => {
+  const dying = (err: Error) => async () => new Response(new ReadableStream({
+    start(c) { c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"hi"}}]}\n\n')); },
+    pull() { throw err; },
+  }), { status: 200 });
+  globalThis.fetch = dying(new TypeError("connection reset"));
+  await assert.rejects(streamLiveAnswer("ctx", "", "", "m", "", () => {}));
+  assert.match(states.at(-1)!, /interrupted/i);
+  resetAiState();
+  states.length = 0;
+  const controller = new AbortController();
+  globalThis.fetch = dying(new DOMException("aborted", "AbortError"));
+  controller.abort();
+  await assert.rejects(streamLiveAnswer("ctx", "", "", "m", "", () => {}, controller.signal));
+  assert.deepEqual(states, []);
+}));
+
+test("resetAiState clears a failure left over from the last meeting", () => withBanner(async states => {
+  globalThis.fetch = chatReply("not json at all");
+  await fetchFeed("ctx", "", FEED_OPTS, "m", []);
+  assert.match(states.at(-1)!, /unreadable/i);
+  resetAiState();
   assert.equal(states.at(-1), "");
 }));
