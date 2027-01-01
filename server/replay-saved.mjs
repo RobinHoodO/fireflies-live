@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { replay } from "./replay.mjs";
 import { parseTranscript } from "./replay-real.mjs";
-import { stubModel } from "./replay-stub.mjs";
+import { droppedOverflow, stubModel, stubReplies } from "./replay-stub.mjs";
 
 const flag = name => { const i = process.argv.indexOf(`--${name}`); return i > 0 ? process.argv[i + 1] : undefined; };
 
@@ -20,6 +20,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const turns = parseTranscript(readFileSync(join(dir, file), "utf8"));
     const record = JSON.parse(readFileSync(feedFile, "utf8"));
     const feedFn = backend ? (await import(pathToFileURL(resolve(backend)).href)).fetchFeed : undefined;
-    console.log(JSON.stringify({ transcript: `T${index}`, backend: backend ? "other" : "this", turns: turns.length, ...await replay(turns, { model: stubModel(record, turns), ...(feedFn ? { feedFn } : {}) }) }));
+    console.log(JSON.stringify({ transcript: `T${index}`, backend: backend ? "other" : "this", turns: turns.length, droppedOverflow: droppedOverflow(stubReplies(record, turns)), ...await replay(turns, { model: stubModel(record, turns), ...(feedFn ? { feedFn } : {}) }) }));
   } catch (e) { console.error(`replay failed (${e?.code ?? "error"})`); process.exit(1); } // never print e.message: it can hold a path or text
 }

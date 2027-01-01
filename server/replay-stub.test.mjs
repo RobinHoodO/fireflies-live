@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { replay } from "./replay.mjs";
-import { parseFeedRecord, stubModel, stubReplies } from "./replay-stub.mjs";
+import { droppedOverflow, parseFeedRecord, stubModel, stubReplies } from "./replay-stub.mjs";
 
 // Hand-made data only. Never a real meeting.
 const turns = [
@@ -35,4 +35,10 @@ test("parseFeedRecord rejects bad records with a field name and never the value"
   assert.throws(() => parseFeedRecord({ items: [{ kind: "ask", text: "SECRET-TEXT", at: -1 }] }), e => /item 0 has no valid at/.test(e.message) && !e.message.includes("SECRET"));
   assert.throws(() => parseFeedRecord({ items: [{ kind: "ask", text: " ", at: 1 }] }), /item 0 has no text/);
   assert.throws(() => parseFeedRecord({ items: [{ text: "x", at: 1 }] }), /item 0 has no kind/);
+});
+
+test("droppedOverflow counts saved items beyond 8 in one pulse", () => {
+  const ten = { items: Array.from({ length: 10 }, (_, i) => ({ kind: "note", text: `Note ${i}`, at: 0 })) };
+  assert.equal(droppedOverflow(stubReplies(ten, turns)), 2);
+  assert.equal(droppedOverflow(stubReplies(record, turns)), 0);
 });

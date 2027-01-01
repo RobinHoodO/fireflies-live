@@ -30,6 +30,9 @@ export function stubReplies(record, turns, opts) {
   return replies;
 }
 
+// fetchFeed keeps at most 8 items per reply; the rest vanish. Count them so the numbers are not read as complete.
+export const droppedOverflow = replies => replies.reduce((n, r) => n + Math.max(0, r.items.length - 8), 0);
+
 // A model function for replay(): one reply per call, in order.
 export function stubModel(record, turns, opts) {
   const replies = stubReplies(record, turns, opts);
