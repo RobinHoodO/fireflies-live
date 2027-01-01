@@ -63,10 +63,13 @@ export async function replay(turns, { model, model_name = FEED_MODEL, maxPulses 
   globalThis.fetch = async (_url, init) => {
     const body = JSON.parse(String(init?.body));
     const raw = await model(body.messages, body);
+    try { offered = JSON.parse(raw).items.length; } catch { offered = 0; }
     return new Response(JSON.stringify({ choices: [{ message: { content: raw } }] }), { status: 200 });
   };
   const feed = [];
   const latenciesMs = [];
+  let offered = 0;
+  let dropped = 0;
   try {
     for (const i of pulseSchedule(turns, { pulseSecs, maxPulses })) {
       if (shouldStop()) break;
@@ -74,6 +77,7 @@ export async function replay(turns, { model, model_name = FEED_MODEL, maxPulses 
       const started = performance.now();
       const result = await feedFn(ctx, "stub", OPTS, model_name, feed.map(f => ({ ...f, votes: 0, source: "ai" })));
       latenciesMs.push(performance.now() - started);
+      dropped += Math.max(0, offered - (result?.items?.length ?? 0)); // items the model sent that fetchFeed did not keep
       for (const u of result?.items ?? []) {
         const hit = u.id === null ? null : feed.find(f => f.id === u.id);
         if (hit) { if (u.text) hit.text = u.text; if (u.status === "done") hit.done = true; }
@@ -81,7 +85,7 @@ export async function replay(turns, { model, model_name = FEED_MODEL, maxPulses 
       }
     }
   } finally { globalThis.fetch = realFetch; }
-  return { ...scoreFeed({ items: feed, durationSec: turns.at(-1)?.t ?? 0, latenciesMs }), pulses: latenciesMs.length };
+  return { ...scoreFeed({ items: feed, durationSec: turns.at(-1)?.t ?? 0, latenciesMs }), pulses: latenciesMs.length, dropped };
 }
 
 // CLI: node server/replay.mjs <transcript.json>. The file holds `turns` and `stub`

@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { replay } from "./replay.mjs";
-import { droppedOverflow, parseFeedRecord, stubModel, stubReplies } from "./replay-stub.mjs";
+import { fetchFeed } from "../v2/backend.ts";
+import { parseFeedRecord, stubModel, stubReplies } from "./replay-stub.mjs";
 
 // Hand-made data only. Never a real meeting.
 const turns = [
@@ -37,8 +38,13 @@ test("parseFeedRecord rejects bad records with a field name and never the value"
   assert.throws(() => parseFeedRecord({ items: [{ text: "x", at: 1 }] }), /item 0 has no kind/);
 });
 
-test("droppedOverflow counts saved items beyond 8 in one pulse", () => {
-  const ten = { items: Array.from({ length: 10 }, (_, i) => ({ kind: "note", text: `Note ${i}`, at: 0 })) };
-  assert.equal(droppedOverflow(stubReplies(ten, turns)), 2);
-  assert.equal(droppedOverflow(stubReplies(record, turns)), 0);
+test("dropped = offered - kept per pulse, measured through the real fetchFeed (no copied limit)", async () => {
+  const texts = ["Confirm pricing tiers", "Plan staged rollout", "Agree budget ceiling", "Check legal terms", "Schedule hiring round", "Review security audit", "Share product roadmap", "Book training sessions", "Assign support owner", "Set launch date"];
+  const ten = { items: texts.map(text => ({ kind: "note", text, at: 0 })) };
+  let kept = 0;
+  const feedFn = async (...a) => { const r = await fetchFeed(...a); kept += r?.items?.length ?? 0; return r; };
+  const out = await replay(turns, { model: stubModel(ten, turns), feedFn });
+  assert.ok(kept > 0 && kept < 10, `kept ${kept}`);
+  assert.equal(out.dropped, 10 - kept);
+  assert.equal((await replay(turns, { model: stubModel(record, turns) })).dropped, 0);
 });
