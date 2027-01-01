@@ -1,4 +1,5 @@
 import { GRAPH_STATES, type GraphNodeState } from "./graph.ts";
+import { isNearDupe } from "./feed.ts";
 
 // Real backend wiring for the v2 interface (Phase 2).
 // Ported from the original src/App.tsx: key injection, Fireflies meetings + live
@@ -219,11 +220,18 @@ export async function fetchSentiment(ctx: string, key: string, model: string, ho
 }
 
 // A feed item to add (id:null), refine in place (id = existing item id), or mark done.
-export interface FeedUpdate { id: number | null; type?: FeedType; text: string; status?: "done"; outcome?: string; live?: boolean }
+export interface FeedUpdate { id: number | null; type?: FeedType; text: string; status?: "done"; outcome?: string; live?: boolean; rank?: number }
 // `order` is the AI's priority ranking; null when it left priority unchanged (saves tokens).
-export interface FeedResult { items: FeedUpdate[]; order: number[] | null }
+// `summary` is the model's rolling summary of the meeting so far; null when unchanged.
+export interface FeedResult { items: FeedUpdate[]; order: number[] | null; summary: string | null }
 
-export interface FeedOpts { context: string; goal: string; bundleHint: string; meetingTitle: string; meetingType: string; hostName: string; agenda: boolean; commands: boolean }
+export interface FeedOpts { context: string; goal: string; bundleHint: string; meetingTitle: string; meetingType: string; hostName: string; agenda: boolean; commands: boolean; summary?: string }
+
+// A new item must quote the transcript window; at most this many per pulse.
+const MAX_NEW_PER_PULSE = 2;
+const MIN_QUOTE_CHARS = 8;
+const DONE_CONTEXT = 5;
+const squash = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
 
 // One call maintains the whole live feed — suggestions AND agenda points — plus
 // their priority order. Two loops used to do this; merging halves the input cost
@@ -232,7 +240,9 @@ export async function fetchFeed(
   ctx: string, key: string, opts: FeedOpts, model: string,
   existing: { id: number; type: FeedType; text: string; done?: boolean; votes: number; source: "ai" | "you"; live?: boolean }[],
 ): Promise<FeedResult | null> {
-  const list = existing.slice(0, 24).map(item => ({ id: item.id, type: item.type, text: item.text, votes: item.votes, source: item.source, ...(item.done ? { done: true } : {}), ...(item.live === false ? { live: false } : {}) }));
+  // Every open item, so an old one is never re-invented; done ones only as a short tail.
+  const open = existing.filter(x => !x.done);
+  const list = [...open, ...existing.filter(x => x.done).slice(0, DONE_CONTEXT)].map(item => ({ id: item.id, type: item.type, text: item.text, votes: item.votes, source: item.source, ...(item.done ? { done: true } : {}), ...(item.live === false ? { live: false } : {}) }));
   const host = opts.hostName.trim() || "the host";
   const sys = `You are ${host}'s real-time meeting copilot. You maintain ONE priority-ordered live feed for the meeting.
 Item types:
@@ -244,35 +254,50 @@ Item types:
 - "clarify": an open question or unresolved point that needs clarifying
 - "branch": a promising conversation direction worth steering into` : ""}
 MEETING: ${opts.meetingTitle || "Meeting"}
-MEETING TYPE: ${opts.meetingType || "neutral"}
+MEETING TYPE: ${opts.meetingType || "neutral"}${opts.summary ? `\nMEETING SO FAR (your own rolling summary; the transcript below is only the latest part): ${opts.summary}` : ""}
 HOST'S GOAL: ${opts.goal || "Advance the meeting productively."}${opts.context ? `\nCONTEXT: ${opts.context}` : ""}${opts.bundleHint ? `\nBACKGROUND (host-approved resources):\n${opts.bundleHint}` : ""}
 Current feed as JSON, most important first ("live":false means it has already fallen out of the moment): ${JSON.stringify(list)}
 Items with "source":"you" were written by the host — that human intuition outranks yours: never drop them, never reword them, and keep them high unless the transcript shows they are handled. "votes" is the host's explicit priority signal. "done" items are already handled.
 Read the latest transcript, then return ONLY changes:
 - Refine an existing item in place with its SAME "id" and better "text" when newer context makes it sharper. Never emit a near-duplicate of an existing item.
 - FOLLOW-THROUGH: if the transcript shows an item was said, done, covered or made irrelevant, return its SAME "id" with "status":"done" and "outcome":"<how it landed, under 12 words>". Never mark done without transcript evidence.
-- Create a NEW item ("id":null) only for a genuinely new idea not already covered.${opts.agenda ? " When the feed has no agenda points yet, seed a few from Robin's goal and the background." : ""}
+- Create a NEW item ("id":null) only for a genuinely new idea not already covered by ANY item above, done ones included. Most pulses need NO new item: return an empty "items" list rather than filling space. Add at most 2 new items per pulse. Every new item MUST carry "quote": an exact phrase (8+ characters) copied from the transcript below that the item responds to; an item without a real quote is discarded. Also give it "rank": the 1-based position it deserves in the whole feed.${opts.agenda ? " When the feed has no agenda points yet, seed a few from Robin's goal and the background." : ""}
 - STILL LIVE? For open "ask", "clarify" and "branch" items only, judge whether it could still be raised naturally at THIS moment in the conversation. Return "live":false with its SAME "id" once the conversation has moved past it — the question is not wrong, just no longer of the moment. Return "live":true if a stale one becomes relevant again. Only send "live" when it CHANGES; a new item is assumed live.
 - Omit unchanged items entirely.
 - "order": the full priority ranking of ALL current ids, most important first. Rank by what most advances Robin's goal right now, then time-sensitivity. Include "order" ONLY when the priority actually changed — otherwise omit the key entirely. New items are not in "order" yet (they have no id until the app assigns one); they enter at the top and you rank them on your next pass, so re-rank promptly after adding.
-Each item: {"id":<existing id or null>,"type":"<type>","text":"<under 16 words>"}. A done update needs only "id", "status", "outcome".
-Respond ONLY with {"items":[...]} (plus "order" when it changed). No prose, no markdown.`;
+- "summary": 2-4 sentences on what the meeting has covered so far (decisions, open threads), folding in the old summary. Include it ONLY when it materially changed.
+Each item: {"id":<existing id or null>,"type":"<type>","text":"<under 16 words>","quote":"<exact transcript phrase>","rank":<n>}. A done update needs only "id", "status", "outcome".
+Respond ONLY with {"items":[...]} (plus "order" and "summary" when they changed). No prose, no markdown.`;
   try {
     const raw = await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript (latest last):\n${ctx}` }], key, model, 900);
     const value = modelJsonObject(raw);
     if (!value || !Array.isArray(value.items)) return null;
     const order = Array.isArray(value.order) && value.order.every((id: any) => Number.isInteger(id)) ? (value.order as number[]) : null;
+    const haystack = squash(ctx);
+    const kept: { type?: FeedType; text: string }[] = [...existing];
+    let added = 0;
     const items = value.items
       .filter((x: any) => x && typeof x === "object" && (opts.commands || x.type !== "command") && (x.id === null || Number.isInteger(x.id)) && (x.status === undefined || x.status === "done") && (typeof x.text === "string" || (x.status === "done" && Number.isInteger(x.id))))
+      .filter((x: any) => {
+        if (x.id !== null) return true;
+        const type: FeedType = FEED_TYPES.includes(x.type) ? x.type : TYPE_MAP[x.type] ?? "note";
+        const quote = typeof x.quote === "string" ? squash(x.quote) : "";
+        if (added >= MAX_NEW_PER_PULSE || quote.length < MIN_QUOTE_CHARS || !haystack.includes(quote) || !x.text || isNearDupe(x.text, type, kept as { type: FeedType; text: string }[])) return false;
+        kept.push({ type, text: x.text });
+        added++;
+        return true;
+      })
       .slice(0, 8)
       .map((x: any) => ({
         id: Number.isInteger(x.id) ? x.id : null,
+        ...(x.id === null && Number.isInteger(x.rank) && x.rank >= 1 ? { rank: x.rank as number } : {}),
         ...(FEED_TYPES.includes(x.type) ? { type: x.type as FeedType } : TYPE_MAP[x.type] ? { type: TYPE_MAP[x.type] } : {}),
         text: typeof x.text === "string" ? x.text : "",
         ...(typeof x.live === "boolean" ? { live: x.live } : {}),
         ...(x.status === "done" ? { status: "done" as const, outcome: String(x.outcome ?? "") } : {}),
       }));
-    return { items, order };
+    const summary = typeof value.summary === "string" && value.summary.trim() ? value.summary.trim().slice(0, 800) : null;
+    return { items, order, summary };
   } catch { return null; }
 }
 

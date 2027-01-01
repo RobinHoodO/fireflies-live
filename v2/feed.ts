@@ -40,10 +40,11 @@ export function applyOrder(items: FeedItem[], order: number[]) {
 // still matches) is enough; same type only, since a Note recording what was
 // said is not the Ask that prompted it.
 // ponytail: bag-of-words, no stemming — 0.6 was tuned against the 2026-08-07
-// Max feed (8/60 dropped, all genuine). Reach for embeddings only if it misses.
+// Max feed (8/60 dropped, all genuine); lowered to 0.45 on 2027-01-01 after
+// 16 of 36 asks on the 23 Nov meeting overlapped an earlier one by 45%+. Reach for embeddings only if it misses.
 const feedWords = (s: string) => new Set(s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
 
-export function isNearDupe(text: string, type: FeedType, items: FeedItem[], threshold = 0.6) {
+export function isNearDupe(text: string, type: FeedType, items: Pick<FeedItem, "type" | "text">[], threshold = 0.45) {
   const a = feedWords(text);
   if (!a.size) return false;
   return items.some(item => {
@@ -54,6 +55,12 @@ export function isNearDupe(text: string, type: FeedType, items: FeedItem[], thre
     for (const w of a) if (b.has(w)) shared++;
     return shared / Math.min(a.size, b.size) >= threshold;
   });
+}
+
+// Seat a new item at the AI's 1-based rank in the feed (clamped); no rank = top.
+export function insertAt(items: FeedItem[], item: FeedItem, rank?: number) {
+  const at = rank ? Math.min(Math.max(rank - 1, 0), items.length) : 0;
+  return [...items.slice(0, at), item, ...items.slice(at)];
 }
 
 // Fireflies' realtime ASR auto-detects language per chunk and can lock a

@@ -1,7 +1,7 @@
 // Pins the feed priority blend: Robin's votes must always beat the AI's ranking.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { prioritize, applyOrder, sortFeed, matchesFilter, anchorFor, isOpenPossibility, isNearDupe, garbledSpeakers, transcriptContext, FILTER_TYPES, type FeedItem } from "./feed.ts";
+import { prioritize, applyOrder, sortFeed, matchesFilter, anchorFor, isOpenPossibility, isNearDupe, insertAt, garbledSpeakers, transcriptContext, FILTER_TYPES, type FeedItem } from "./feed.ts";
 import { FEED_TYPES } from "./backend.ts";
 import { type GraphNode } from "./graph.ts";
 
@@ -185,4 +185,16 @@ test("a clean call gets a plain transcript, no header", () => {
   const ctx = transcriptContext(badCall.slice(8), 40);
   assert.equal(ctx.includes("TRANSCRIPTION FAILING"), false);
   assert.match(ctx, /^\[Max Semenchuk\]: Yeah, somehow/);
+});
+
+test("a restatement sharing about half its words is a dupe at the default threshold", () => {
+  const existing = [item(1, { type: "ask", text: "which pricing tier fits your team size today" })];
+  assert.equal(isNearDupe("which tier fits team and any discount", "ask", existing), true);
+});
+
+test("insertAt seats an item at its 1-based rank, clamped; no rank means the top", () => {
+  const list = [item(1), item(2), item(3)];
+  assert.deepEqual(ids(insertAt(list, item(9), 2)), [1, 9, 2, 3]);
+  assert.deepEqual(ids(insertAt(list, item(9), 99)), [1, 2, 3, 9]);
+  assert.deepEqual(ids(insertAt(list, item(9))), [9, 1, 2, 3]);
 });

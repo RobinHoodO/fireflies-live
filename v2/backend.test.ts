@@ -62,7 +62,7 @@ test("disabled command suggestions are filtered even if a model invents one", as
     body = String(init?.body || "");
     return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ items: [
       { id: null, type: "command", text: "rm something" },
-      { id: null, type: "note", text: "Keep listening" },
+      { id: null, type: "note", text: "Keep listening", quote: "Robin: hello" },
     ] }) } }] }), { status: 200, headers: { "Content-Type": "application/json" } });
   };
   try {
@@ -139,4 +139,83 @@ test("connectLive disconnect aborts an in-flight transcript stream", async () =>
     assert.equal(aborted, true);
     assert.equal(statuses.at(-1), "disconnected");
   } finally { globalThis.fetch = original; }
+});
+
+// ── feed quality (#28, #29) ──────────────────────────────────────────
+const FEED_OPTS = { context: "", goal: "", bundleHint: "", meetingTitle: "Test", meetingType: "neutral", hostName: "Robin", agenda: false, commands: false };
+const TRANSCRIPT = "[Sam]: We need the report export before we can start.\n[Robin]: What is your budget?";
+async function feedWith(reply: unknown, existing: Parameters<typeof fetchFeed>[4] = [], ctx = TRANSCRIPT, opts: Partial<typeof FEED_OPTS & { summary: string }> = {}) {
+  const original = globalThis.fetch;
+  let system = "";
+  globalThis.fetch = async (_url, init) => {
+    system = JSON.parse(String(init?.body)).messages[0].content;
+    return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify(reply) } }] }), { status: 200 });
+  };
+  try { return { result: await fetchFeed(ctx, "server", { ...FEED_OPTS, ...opts }, "model/test", existing), system }; }
+  finally { globalThis.fetch = original; }
+}
+const texts = (r: Awaited<ReturnType<typeof feedWith>>) => r.result?.items.map(i => i.text);
+
+test("a new item needs a quote found in the transcript window", async () => {
+  const { result } = await feedWith({ items: [
+    { id: null, type: "do", text: "Send the export date", quote: "REPORT  export before we can start" },
+    { id: null, type: "do", text: "Invent a task", quote: "never said this sentence" },
+    { id: null, type: "do", text: "No quote at all" },
+    { id: null, type: "do", text: "Too short quote", quote: "the" },
+  ] });
+  assert.deepEqual(result?.items.map(i => i.text), ["Send the export date"]);
+});
+
+test("a pulse may add no new item", async () => {
+  const { result } = await feedWith({ items: [] });
+  assert.deepEqual(result?.items, []);
+});
+
+test("at most 2 new items per pulse; updates to existing items do not count", async () => {
+  const q = "report export before we can start";
+  const existing = [{ id: 7, type: "ask" as const, text: "old ask about something", votes: 0, source: "ai" as const }];
+  const { result } = await feedWith({ items: [
+    { id: 7, text: "sharper ask about something" },
+    { id: null, type: "do", text: "first task alpha", quote: q },
+    { id: null, type: "do", text: "second task bravo", quote: q },
+    { id: null, type: "do", text: "third task charlie", quote: q },
+  ] }, existing);
+  assert.deepEqual(result?.items.map(i => i.text), ["sharper ask about something", "first task alpha", "second task bravo"]);
+});
+
+test("a new item that repeats an existing or earlier item is dropped, done ones included", async () => {
+  const q = "report export before we can start";
+  const existing = [{ id: 1, type: "ask" as const, text: "What does success look like for the pilot?", done: true, votes: 0, source: "ai" as const }];
+  const { result } = await feedWith({ items: [
+    { id: null, type: "ask", text: "What does success look like for this pilot?", quote: q },
+    { id: null, type: "do", text: "Send the export timeline today", quote: q },
+    { id: null, type: "do", text: "Send export timeline today please", quote: q },
+  ] }, existing);
+  assert.deepEqual(result?.items.map(i => i.text), ["Send the export timeline today"]);
+});
+
+test("a new item keeps the rank the model gave it", async () => {
+  const { result } = await feedWith({ items: [{ id: null, type: "do", text: "Rank me third", quote: "report export", rank: 3 }, { id: null, type: "do", text: "Bad rank here", quote: "report export", rank: 0 }] });
+  assert.deepEqual(result?.items.map(i => i.rank), [3, undefined]);
+});
+
+test("every open item reaches the prompt, done ones are capped", async () => {
+  const existing = Array.from({ length: 40 }, (_, i) => ({ id: i + 1, type: "note" as const, text: `open item number ${i + 1}`, votes: 0, source: "ai" as const }))
+    .concat(Array.from({ length: 20 }, (_, i) => ({ id: 100 + i, type: "note" as const, text: `finished item ${i}`, done: true, votes: 0, source: "ai" as const })));
+  const { system } = await feedWith({ items: [] }, existing);
+  assert.ok(system.includes("open item number 40"));
+  assert.ok(system.includes("finished item 4"));
+  assert.ok(!system.includes("finished item 5"));
+});
+
+test("the prompt asks for quotes, allows zero items, and carries the rolling summary", async () => {
+  const { system } = await feedWith({ items: [] }, [], TRANSCRIPT, { summary: "Pilot scope agreed earlier." });
+  assert.ok(system.includes('"quote"'));
+  assert.ok(system.includes("at most 2 new items"));
+  assert.ok(system.includes("Pilot scope agreed earlier."));
+});
+
+test("a returned summary is trimmed and passed back; a missing one is null", async () => {
+  assert.equal((await feedWith({ items: [], summary: "  Budget is ten thousand.  " })).result?.summary, "Budget is ten thousand.");
+  assert.equal((await feedWith({ items: [] })).result?.summary, null);
 });

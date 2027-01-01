@@ -19,7 +19,7 @@ import {
   type Meeting, type InterruptedMeeting, type ConnStatus, type NavFrame, type SentimentPoint, type Constellation, type FeedType, type FeedResult,
 } from "./backend";
 import { packSession, unpackSession, shouldAutoResume } from "./session";
-import { prioritize, applyOrder, sortFeed, matchesFilter, anchorFor, isOpenPossibility, isNearDupe, garbledSpeakers, transcriptContext, POSSIBILITY_TYPES, FEED_SORTS, type FeedItem, type FeedSort } from "./feed";
+import { prioritize, applyOrder, insertAt, sortFeed, matchesFilter, anchorFor, isOpenPossibility, isNearDupe, garbledSpeakers, transcriptContext, POSSIBILITY_TYPES, FEED_SORTS, type FeedItem, type FeedSort } from "./feed";
 import { shouldConsultJev, clearsTurnBar } from "./turn";
 import { layoutMycelium, pathToRoot, graftOrphans, wrapLabel, hostNodeId, wobbleOf, GRAPH_STATES, type GraphNode } from "./graph";
 
@@ -187,7 +187,8 @@ export default function App() {
   const connRef = useRef<{ connect: () => Promise<void>; disconnect: () => void } | null>(null);
   // Counters re-seed past restored ids — a post-resume line/suggestion must
   // never mint a duplicate id (duplicate React keys silently drop rows).
-  const lastSpeakerRef = useRef(""); const lineCounter = useRef(lines.reduce((max, l) => { const m = /^l(\d+)$/.exec(l.id); return m ? Math.max(max, Number(m[1])) : max; }, 0)); const lastFeedRef = useRef(0); const feedSeqRef = useRef(0); const lastAnswerRef = useRef(0);
+  const lastSpeakerRef = useRef(""); const lineCounter = useRef(lines.reduce((max, l) => { const m = /^l(\d+)$/.exec(l.id); return m ? Math.max(max, Number(m[1])) : max; }, 0)); const lastFeedRef = useRef(0); const feedSeqRef = useRef(0); const feedSummaryRef = useRef(""); const lastAnswerRef = useRef(0);
+  // shortcut: the rolling summary is not persisted, a reload rebuilds it within a pulse or two
   const feedRef = useRef<FeedItem[]>([]); feedRef.current = feed;
   const linesRef = useRef<Line[]>([]); linesRef.current = lines;
   const answerSeqRef = useRef(0);
@@ -320,6 +321,7 @@ export default function App() {
   const rateSecs = rate === "off" ? 0 : parseInt(rate, 10);
   const applyFeedResult = (result: FeedResult) => setFeed(prev => {
     const next = [...prev];
+    const fresh: { item: FeedItem; rank?: number }[] = [];
     for (const it of result.items) {
       if (it.id != null) {
         const idx = next.findIndex(x => x.id === it.id);
@@ -336,11 +338,12 @@ export default function App() {
       // Restatements, not just exact repeats — the AI rewords its own live
       // suggestions every few pulses and each reword used to claim a slot.
       if (isNearDupe(it.text, it.type ?? "note", next)) continue;
-      // New items enter at the top of their vote band — the AI can't rank an item
-      // it hasn't seen an id for, so it re-seats them on the next pulse.
-      next.unshift({ id: sidRef.current++, type: it.type ?? "note", text: it.text, t: Date.now(), votes: 0, source: "ai" });
+      fresh.push({ item: { id: sidRef.current++, type: it.type ?? "note", text: it.text, t: Date.now(), votes: 0, source: "ai" }, rank: it.rank });
     }
-    return prioritize(result.order ? applyOrder(next, result.order) : next).slice(0, FEED_CAP);
+    // Re-rank what we have, then seat each new item where the AI said it belongs
+    // (top when it gave no rank). Votes still win over both in prioritize.
+    const ranked = fresh.reduce((list, f) => insertAt(list, f.item, f.rank), result.order ? applyOrder(next, result.order) : next);
+    return prioritize(ranked).slice(0, FEED_CAP);
   });
   useEffect(() => {
     if (!flags.autosuggest || !orKey || lines.length === 0 || !rateSecs || status !== "connected") return;
@@ -349,10 +352,11 @@ export default function App() {
     lastFeedRef.current = now;
     const seq = ++feedSeqRef.current;
     const ctx = transcriptContext(lines, 40);
-    const existing = feedRef.current.slice(0, 24).map(x => ({ id: x.id, type: x.type, text: x.text, done: x.status === "done", votes: x.votes, source: x.source, ...(x.live === false ? { live: false } : {}) }));
-    const opts = { context: pulseContext, goal: goal.trim(), bundleHint: constellation?.bundle.slice(0, 2000) ?? "", meetingTitle: selectedMeeting?.title || "Meeting", meetingType: mode, hostName: resolvedHost, agenda: !!flags.agenda, commands: !!flags.actions };
+    const existing = feedRef.current.map(x => ({ id: x.id, type: x.type, text: x.text, done: x.status === "done", votes: x.votes, source: x.source, ...(x.live === false ? { live: false } : {}) }));
+    const opts = { context: pulseContext, goal: goal.trim(), bundleHint: constellation?.bundle.slice(0, 2000) ?? "", meetingTitle: selectedMeeting?.title || "Meeting", meetingType: mode, hostName: resolvedHost, agenda: !!flags.agenda, commands: !!flags.actions, summary: feedSummaryRef.current };
     fetchFeed(ctx, orKey, opts, fastModel, existing).then(result => {
       if (seq !== feedSeqRef.current || !result) return; // stale response, drop
+      if (result.summary) feedSummaryRef.current = result.summary;
       if (!result.items.length && !result.order) return;
       applyFeedResult(result);
     }).catch(() => {});
@@ -623,7 +627,7 @@ export default function App() {
     setLines([]); setFeed([]); setSentiments([]); setFeedInput(""); setLiveAnswer(""); setNavFrame(null);
     setGraph([]); setGraphCurrent(null); setPickedNode(null); graphSeqRef.current++; lastGraphRef.current = 0; graphIdRef.current = 1;
     navSeqRef.current++; feedSeqRef.current++; sentimentSeqRef.current++;
-    setNavBusy(false); lastNavRef.current = 0; lastSentimentRef.current = 0; lastFeedRef.current = 0; lastAnswerRef.current = 0; sidRef.current = 1;
+    setNavBusy(false); lastNavRef.current = 0; lastSentimentRef.current = 0; lastFeedRef.current = 0; feedSummaryRef.current = ""; lastAnswerRef.current = 0; sidRef.current = 1;
     lastJevCallRef.current = 0; jevLastLineIdRef.current = "";
     // A live-answer effort (a stream, or a Jev consult awaiting its response) is
     // scoped to ONE conversation same as everything above — bump the sequence
