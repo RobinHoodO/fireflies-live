@@ -222,3 +222,12 @@ const REAL_QUOTES: [string, string][] = [
 for (const [name, quote] of REAL_QUOTES) test(`quoteInWindow accepts a real quote: ${name}`, () => assert.equal(quoteInWindow(quote, WINDOW), true));
 for (const [name, quote] of [["invented", "we should migrate everything to kubernetes"], ["words out of order", "blocker the that's export the send"], ["wrong speaker claim", "Dana: we signed the contract already"]] as const)
   test(`quoteInWindow rejects: ${name}`, () => assert.equal(quoteInWindow(quote, WINDOW), false));
+
+for (const [name, quote, window] of [
+  ["can't dropped", "we can't start the export yet", "we can start the export yet"],
+  ["not dropped", "we will not start the export yet", "we will start the export yet"],
+  ["never dropped", "we will never start the export yet", "we will start the export yet"],
+  ["no dropped", "there is no budget for the export", "there is budget for the export"],
+] as const)
+  test(`quoteInWindow rejects a quote whose dropped word is a negation: ${name}`, () => assert.equal(quoteInWindow(quote, window), false));
+test("quoteInWindow still forgives a dropped plain word", () => assert.equal(quoteInWindow("we really will start the export yet", "we will start the export yet"), true));

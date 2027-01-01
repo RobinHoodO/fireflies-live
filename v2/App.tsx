@@ -323,10 +323,10 @@ export default function App() {
     ping(); const id = setInterval(ping, 5000);
     return () => { alive = false; clearInterval(id); };
   }, []);
-  // 30s: only consumer is the rel() "2m ago" labels — 5s granularity bought
-  // nothing and re-rendered the tree 6× as often while idle.
   const [aiErr, setAiErr] = useState("");
   useEffect(() => onAiState(setAiErr), []);
+  // 30s: only consumer is the rel() "2m ago" labels — 5s granularity bought
+  // nothing and re-rendered the tree 6× as often while idle.
   useEffect(() => { const id = setInterval(() => force(n => n + 1), 30000); return () => clearInterval(id); }, []);
   // Armed reset disarms itself — no lingering one-click wipe.
   useEffect(() => { if (!resetArmed) return; const id = setTimeout(() => setResetArmed(false), 4000); return () => clearTimeout(id); }, [resetArmed]);
@@ -771,7 +771,7 @@ export default function App() {
     if (!orKey) { setMessages(prev => [...prev, { id: id + 1, role: "agent", text: "AI offline — set OPENROUTER_API." }]); return; }
     setThinking(true);
     try {
-      const resp = await callAI([{ role: "system", content: `You are a meeting assistant. Answer concisely.${chatContext ? ` ${chatContext}` : ""}` }, { role: "user", content: `Transcript:\n${getCtx()}\n\nUser: ${v}` }], orKey, model, 2000);
+      const resp = await callAI([{ role: "system", content: `You are a meeting assistant. Answer concisely.${chatContext ? ` ${chatContext}` : ""}` }, { role: "user", content: `Transcript:\n${getCtx()}\n\nUser: ${v}` }], orKey, model, 2000, "chat");
       setMessages(prev => [...prev, { id: id + 1, role: "agent", text: resp }]);
     } catch { setMessages(prev => [...prev, { id: id + 1, role: "agent", text: "AI unavailable." }]); }
     setThinking(false);
