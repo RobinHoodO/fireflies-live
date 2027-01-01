@@ -141,3 +141,24 @@ export function anchorFor(item: FeedItem, nodes: GraphNode[], tipId: number | nu
   if (isOpenPossibility(item) && tipId != null && nodes.some(n => n.id === tipId)) return tipId;
   return hostNodeId(item.t, nodes);
 }
+
+// Lower case, straight quotes, dashes and punctuation gone, one space between words.
+const words = (s: string) => s.toLowerCase().replace(/[‘’ʼ]/g, "'").replace(/[-‐-―]/g, " ").replace(/[^\p{L}\p{N}\s]/gu, "").split(/\s+/).filter(Boolean);
+
+// Does the model's quote really come from the transcript window? Tolerant: a 5+ word
+// quote may miss one word; the rest must sit in order inside a span just a bit longer.
+export function quoteInWindow(quote: string, window: string): boolean {
+  const q = words(quote.replace(/^\s*[\p{L}][\p{L}\p{N} .'’-]{0,30}:\s*/u, ""));
+  const w = words(window);
+  const need = q.length >= 5 ? q.length - 1 : q.length;
+  if (!q.length) return false;
+  for (let i = 0; i < w.length; i++) {
+    let at = 0, skipped = 0;
+    for (let j = i; j < Math.min(w.length, i + q.length + 2) && at < q.length; j++) {
+      if (w[j] === q[at]) at++;
+      else if (q.length - need > skipped && w[j] === q[at + 1]) { skipped++; at += 2; }
+    }
+    if (at - skipped >= need) return true;
+  }
+  return false;
+}

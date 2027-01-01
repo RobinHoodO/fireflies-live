@@ -1,5 +1,5 @@
 import { GRAPH_STATES, type GraphNodeState } from "./graph.ts";
-import { isNearDupe } from "./feed.ts";
+import { isNearDupe, quoteInWindow } from "./feed.ts";
 
 // Real backend wiring for the v2 interface (Phase 2).
 // Ported from the original src/App.tsx: key injection, Fireflies meetings + live
@@ -273,7 +273,6 @@ Respond ONLY with {"items":[...]} (plus "order" and "summary" when they changed)
     const value = modelJsonObject(raw);
     if (!value || !Array.isArray(value.items)) return null;
     const order = Array.isArray(value.order) && value.order.every((id: any) => Number.isInteger(id)) ? (value.order as number[]) : null;
-    const haystack = squash(ctx);
     const kept: { type?: FeedType; text: string }[] = [...existing];
     let added = 0;
     const items = value.items
@@ -282,7 +281,7 @@ Respond ONLY with {"items":[...]} (plus "order" and "summary" when they changed)
         if (x.id !== null) return true;
         const type: FeedType = FEED_TYPES.includes(x.type) ? x.type : TYPE_MAP[x.type] ?? "note";
         const quote = typeof x.quote === "string" ? squash(x.quote) : "";
-        if (added >= MAX_NEW_PER_PULSE || quote.length < MIN_QUOTE_CHARS || !haystack.includes(quote) || !x.text || isNearDupe(x.text, type, kept as { type: FeedType; text: string }[])) return false;
+        if (added >= MAX_NEW_PER_PULSE || quote.length < MIN_QUOTE_CHARS || !quoteInWindow(quote, ctx) || !x.text || isNearDupe(x.text, type, kept as { type: FeedType; text: string }[])) return false;
         kept.push({ type, text: x.text });
         added++;
         return true;
