@@ -2,7 +2,7 @@
 // throttled, and only a clear probability bypasses the "Say this" floor.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { shouldConsultJev, clearsTurnBar, JEV_TURN_THRESHOLD, JEV_MIN_INTERVAL_MS } from "./turn.ts";
+import { shouldConsultJev, clearsTurnBar, isHostSpeaker, JEV_TURN_THRESHOLD, JEV_MIN_INTERVAL_MS } from "./turn.ts";
 
 const gate = (over: Partial<Parameters<typeof shouldConsultJev>[0]> = {}) =>
   shouldConsultJev({ hasNewFinalLine: true, lastSpeakerIsHost: false, now: 10_000, lastJevCallAt: 0, ...over });
@@ -41,4 +41,18 @@ test("a probability below the threshold does not clear the bar", () => {
 test("no answer (null, NaN, or a disabled call) is never treated as a yes", () => {
   assert.equal(clearsTurnBar(null), false);
   assert.equal(clearsTurnBar(NaN), false);
+});
+
+test("isHostSpeaker matches full name, first name either way, and 'you'", () => {
+  assert.equal(isHostSpeaker("Robin Sverd", "Robin"), true);
+  assert.equal(isHostSpeaker("robin", "Robin Sverd"), true);
+  assert.equal(isHostSpeaker("  ROBIN SVERD ", "robin sverd"), true);
+  assert.equal(isHostSpeaker("You", "Robin"), true);
+});
+
+test("isHostSpeaker rejects other speakers and empty input", () => {
+  assert.equal(isHostSpeaker("Jane Doe", "Robin"), false);
+  assert.equal(isHostSpeaker("Robinson Crusoe", "Robin"), false);
+  assert.equal(isHostSpeaker("", "Robin"), false);
+  assert.equal(isHostSpeaker("Jane", ""), false);
 });

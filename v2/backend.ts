@@ -175,15 +175,25 @@ export async function fetchMeetings(_apiKey: string): Promise<{ meetings: Meetin
   }
 }
 
+// AI health for the UI: "" = fine, otherwise a short content-free reason.
+const aiListeners = new Set<(msg: string) => void>();
+let aiState = "";
+export function onAiState(fn: (msg: string) => void): () => void { aiListeners.add(fn); return () => { aiListeners.delete(fn); }; }
+function setAiState(msg: string) { if (msg === aiState) return; aiState = msg; aiListeners.forEach(fn => fn(msg)); }
+
 export async function callAI(messages: { role: string; content: string }[], _key: string, model = "anthropic/claude-sonnet-5", maxTokens = 400): Promise<string> {
-  const r = await fetch("/api/ai/chat", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model, messages, maxTokens, temperature: 0.7 }),
-  });
+  let r: Response;
+  try {
+    r = await fetch("/api/ai/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model, messages, maxTokens, temperature: 0.7 }),
+    });
+  } catch (e) { setAiState("AI unreachable"); throw e; }
   const d = await r.json().catch(() => null);
   const content = d?.choices?.[0]?.message?.content;
-  if (content) return content;
+  if (content) { setAiState(""); return content; }
+  setAiState(r.ok ? "AI returned an empty reply" : `AI call failed (HTTP ${r.status})`);
   // Name the model + status so a stale hardcoded slug is diagnosable from the UI.
   const detail = d?.error?.message ? `: ${String(d.error.message).slice(0, 120)}` : "";
   return `⚠ Model "${model}" returned no response (HTTP ${r.status})${detail}. It may be an invalid slug.`;
@@ -271,7 +281,7 @@ Respond ONLY with {"items":[...]} (plus "order" and "summary" when they changed)
   try {
     const raw = await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript (latest last):\n${ctx}` }], key, model, 900);
     const value = modelJsonObject(raw);
-    if (!value || !Array.isArray(value.items)) return null;
+    if (!value || !Array.isArray(value.items)) { if (!aiState) setAiState("AI reply was unreadable"); return null; }
     const order = Array.isArray(value.order) && value.order.every((id: any) => Number.isInteger(id)) ? (value.order as number[]) : null;
     const kept: { type?: FeedType; text: string }[] = [...existing];
     let added = 0;
