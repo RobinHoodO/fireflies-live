@@ -18,7 +18,7 @@ import {
   fetchNavFrame, fetchSentiment, fetchIntentions, fetchThreeQuestions, fetchContext, fetchTurnProbability, AGENDA_TYPES, FEED_TYPES, MODE_CONTEXT,
   type Meeting, type InterruptedMeeting, type ConnStatus, type NavFrame, type SentimentPoint, type Constellation, type FeedType, type FeedResult,
 } from "./backend";
-import { mergeIntentions, applyMarks, sideTally, type Intention, type CloseResult, type Served } from "./intentions";
+import { mergeIntentions, applyMarks, sideTally, createRequestGuard, restoreClose, restoreIntentions, normText, type Intention, type CloseResult, type Served } from "./intentions";
 import { packSession, unpackSession, shouldAutoResume } from "./session";
 import { prioritize, applyOrder, insertAt, sortFeed, matchesFilter, anchorFor, isOpenPossibility, isNearDupe, garbledSpeakers, transcriptContext, POSSIBILITY_TYPES, FEED_SORTS, type FeedItem, type FeedSort } from "./feed";
 import { shouldConsultJev, clearsTurnBar, isHostSpeaker } from "./turn";
@@ -171,11 +171,16 @@ export default function App() {
   });
   const [navBusy, setNavBusy] = useState(false);
   const [sentiments, setSentiments] = useState<SentimentPoint[]>([]);
-  const [intentions, setIntentions] = useState<Intention[]>(() => Array.isArray(SESSION.intentions) ? SESSION.intentions.filter((i: any) => i && Number.isInteger(i.id) && typeof i.text === "string" && typeof i.side === "string" && (i.source === "ai" || i.source === "you")) : []);
-  const [closeRes, setCloseRes] = useState<CloseResult | null>(() => SESSION.closeRes && typeof SESSION.closeRes === "object" && typeof SESSION.closeRes.arc === "string" ? SESSION.closeRes : null);
+  const [intentions, setIntentions] = useState<Intention[]>(() => restoreIntentions(SESSION.intentions));
+  const [closeRes, setCloseRes] = useState<CloseResult | null>(() => restoreClose(SESSION.closeRes));
   const [closing, setClosing] = useState(false);
   const [intentInput, setIntentInput] = useState("");
-  const lastIntentRef = useRef(0); const intentSeqRef = useRef(0); const intentionsRef = useRef(intentions); intentionsRef.current = intentions;
+  // Texts the host removed (normalised): the AI may not propose them again.
+  const [removedIntents, setRemovedIntents] = useState<string[]>(() => Array.isArray(SESSION.removedIntents) ? SESSION.removedIntents.filter((t: any) => typeof t === "string").slice(-50) : []);
+  // Ids only go up, so a slow refine holding a removed id can never hit a newer item.
+  const intentIdRef = useRef(Math.max(Number.isInteger(SESSION.nextIntentId) ? SESSION.nextIntentId : 0, ...intentions.map(i => i.id)));
+  const newIntentId = () => ++intentIdRef.current;
+  const lastIntentRef = useRef(0); const intentGuardRef = useRef(createRequestGuard()); const intentionsRef = useRef(intentions); intentionsRef.current = intentions;
   // EXPERIMENT: conversation map.
   const [graph, setGraph] = useState<GraphNode[]>(() => graftOrphans(Array.isArray(SESSION.graph) ? SESSION.graph
     .filter((n: any) => n && typeof n.id === "number" && typeof n.label === "string" && typeof n.t === "number" && (n.parent === null || typeof n.parent === "number") && GRAPH_STATES.includes(n.state))
@@ -237,7 +242,7 @@ export default function App() {
       // Chat/PI logs are the only unbounded fields (PI output can be 200KB per
       // run) — cap what's persisted so a long meeting can't blow the
       // localStorage quota and silently stop persistence.
-      const core = { lines, feed, intentions, closeRes, graph, graphCurrent, navFrame, selectedMeeting, constellation, status, recordSessionId: recordSessionRef.current };
+      const core = { lines, feed, intentions, closeRes, removedIntents, nextIntentId: intentIdRef.current, graph, graphCurrent, navFrame, selectedMeeting, constellation, status, recordSessionId: recordSessionRef.current };
       const trim = (ms: Message[], n: number) => ms.slice(-n).map(m => m.text.length > 20_000 ? { ...m, text: `${m.text.slice(0, 20_000)}\n…[truncated]` } : m);
       try { localStorage.setItem("fl-session", packSession({ ...core, messages: trim(messages, 200), piMessages: trim(piMessages, 60) }, Date.now())); }
       catch { try { localStorage.setItem("fl-session", packSession(core, Date.now())); } catch { /* storage unavailable */ } }
@@ -245,7 +250,7 @@ export default function App() {
     const id = setTimeout(write, 1000);
     window.addEventListener("pagehide", write);
     return () => { clearTimeout(id); window.removeEventListener("pagehide", write); };
-  }, [lines, feed, intentions, closeRes, graph, graphCurrent, messages, piMessages, navFrame, selectedMeeting, constellation, status]);
+  }, [lines, feed, intentions, closeRes, removedIntents, graph, graphCurrent, messages, piMessages, navFrame, selectedMeeting, constellation, status]);
 
   // Auto-resume: if the page reloaded seconds ago mid-call, reconnect to the same
   // meeting WITHOUT clearing restored state (startConnection would wipe it).
@@ -372,19 +377,19 @@ export default function App() {
 
   // ── intentions: inferred early, then refined every 2 min until the close ──
   useEffect(() => {
-    if (!flags.autosuggest || !orKey || lines.length < 4 || status !== "connected" || closeRes) return;
+    if (!flags.autosuggest || !orKey || lines.length < 4 || status !== "connected" || closeRes || closing) return;
     const now = Date.now();
     if (now - lastIntentRef.current < 120_000) return;
     lastIntentRef.current = now;
-    const seq = ++intentSeqRef.current;
-    fetchIntentions(transcriptContext(lines, 40), orKey, fastModel, resolvedHost, intentionsRef.current).then(updates => {
-      if (seq !== intentSeqRef.current || !updates.length) return; // stale, or nothing new
-      setIntentions(prev => mergeIntentions(prev, updates));
+    const token = intentGuardRef.current.begin("refine");
+    fetchIntentions(transcriptContext(lines, 40), orKey, fastModel, resolvedHost, intentionsRef.current, removedIntents).then(updates => {
+      if (!intentGuardRef.current.isCurrent("refine", token) || !updates.length) return; // stale, or nothing new
+      setIntentions(prev => mergeIntentions(prev, updates, { removed: removedIntents, newId: newIntentId }));
     });
-  }, [lines, flags, orKey, fastModel, status, closeRes]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [lines, flags, orKey, fastModel, status, closeRes, closing]); // eslint-disable-line react-hooks/exhaustive-deps
   const addIntention = () => {
     const text = intentInput.trim(); if (!text) return;
-    setIntentions(prev => [...prev, { id: prev.reduce((m, i) => Math.max(m, i.id), 0) + 1, side: resolvedHost, text, kind: "intention", source: "you" }]);
+    setIntentions(prev => [...prev, { id: newIntentId(), side: resolvedHost, text, kind: "intention", source: "you" }]);
     setIntentInput("");
   };
   const editIntention = (id: number, text: string) => setIntentions(prev => prev.map(i => i.id === id ? { ...i, text, source: "you" as const } : i));
@@ -392,12 +397,19 @@ export default function App() {
   const closeMeeting = async () => {
     if (closing || !orKey || lines.length === 0) return;
     setClosing(true);
-    const seq = intentSeqRef.current; // a reset or new meeting bumps it
-    const res = await fetchThreeQuestions(getCtx(), orKey, model, resolvedHost, intentions);
-    if (seq !== intentSeqRef.current) return;
-    setClosing(false);
-    if (!res) return; // the AI-failure banner already says why
-    setCloseRes(res); setIntentions(prev => applyMarks(prev, res.marks));
+    const guard = intentGuardRef.current;
+    const token = guard.begin("close"); // a reset or a newer close bumps it; a refine does not
+    try {
+      const res = await fetchThreeQuestions(getCtx(), orKey, model, resolvedHost, intentions);
+      if (!guard.isCurrent("close", token) || !res) return; // stale, or the AI-failure banner says why
+      setCloseRes(res); setIntentions(prev => applyMarks(prev, res.marks));
+    } finally {
+      if (guard.isCurrent("close", token)) setClosing(false); // a reset already cleared it
+    }
+  };
+  const removeIntention = (i: Intention) => {
+    setRemovedIntents(prev => [...prev.filter(t => t !== normText(i.text)), normText(i.text)].slice(-50));
+    setIntentions(prev => prev.filter(x => x.id !== i.id));
   };
 
   // ── karaoke script following ────────────────────────────────────
@@ -662,7 +674,7 @@ export default function App() {
   // Everything that belongs to ONE conversation. Shared by "connect to a new
   // meeting" and the Reset button.
   const clearMeetingState = () => {
-    setLines([]); setFeed([]); setSentiments([]); setIntentions([]); setCloseRes(null); setClosing(false); setIntentInput(""); intentSeqRef.current++; lastIntentRef.current = 0; setFeedInput(""); setLiveAnswer(""); setNavFrame(null);
+    setLines([]); setFeed([]); setSentiments([]); setIntentions([]); setCloseRes(null); setClosing(false); setIntentInput(""); setRemovedIntents([]); intentIdRef.current = 0; intentGuardRef.current.reset(); lastIntentRef.current = 0; setFeedInput(""); setLiveAnswer(""); setNavFrame(null);
     setGraph([]); setGraphCurrent(null); setPickedNode(null); graphSeqRef.current++; lastGraphRef.current = 0; graphIdRef.current = 1;
     navSeqRef.current++; feedSeqRef.current++; sentimentSeqRef.current++;
     setNavBusy(false); lastNavRef.current = 0; lastSentimentRef.current = 0; lastFeedRef.current = 0; feedSummaryRef.current = ""; lastAnswerRef.current = 0; sidRef.current = 1;
@@ -1346,7 +1358,6 @@ export default function App() {
     <section aria-label="Intentions" style={{ display: "flex", flexDirection: "column", gap: 8, padding: 14, border: `1px solid ${BORDER}`, borderRadius: 13, background: "oklch(0.985 0.004 250)" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, fontWeight: 700, color: "oklch(0.35 0.02 255)" }}>
         <span>🎯 Intentions</span>
-        {lines.length >= 4 && !closeRes && <button onClick={closeMeeting} disabled={closing} className="fl-hover-soft" style={{ marginLeft: "auto", padding: "5px 11px", border: `1px solid ${BORDER}`, borderRadius: 9, background: "#fff", fontFamily: "inherit", fontSize: 12, fontWeight: 700, color: "var(--ac-text)", cursor: closing ? "default" : "pointer", opacity: closing ? 0.6 : 1 }}>{closing ? "Closing…" : "Close: three questions"}</button>}
       </div>
       {intentions.length === 0 && <div style={{ fontSize: 12.5, color: "oklch(0.6 0.015 255)", lineHeight: 1.5 }}>Nothing yet. The AI infers each side's intentions from the first minutes, or add your own.</div>}
       {intentions.map(i => (
@@ -1355,7 +1366,7 @@ export default function App() {
             <span style={{ fontWeight: 700, color: speakerColor(i.side), flex: "0 0 auto" }}>{i.side}</span>
             <span style={{ fontSize: 11, color: "oklch(0.6 0.015 255)", flex: "0 0 auto" }}>{i.kind === "assumption" ? "assumes" : i.source === "you" ? "yours" : "wants"}</span>
             <input aria-label={`Edit ${i.side} ${i.kind}`} value={i.text} onChange={e => editIntention(i.id, e.target.value)} className="fl-focus" style={{ flex: "1 1 auto", minWidth: 0, border: "none", background: "transparent", fontFamily: "inherit", fontSize: 13, color: "oklch(0.32 0.018 255)", padding: 0 }} />
-            <button onClick={() => setIntentions(prev => prev.filter(x => x.id !== i.id))} title="Remove" aria-label="Remove" style={{ border: "none", background: "transparent", color: "oklch(0.6 0.015 255)", cursor: "pointer", fontSize: 14, padding: 0 }}>×</button>
+            <button onClick={() => removeIntention(i)} title="Remove" aria-label="Remove" style={{ border: "none", background: "transparent", color: "oklch(0.6 0.015 255)", cursor: "pointer", fontSize: 14, padding: 0 }}>×</button>
           </div>
           {(closeRes || i.served) && <div style={{ display: "flex", gap: 5 }}>{SERVED.map(o => (
             <button key={o.id} onClick={() => markIntention(i.id, i.served === o.id ? undefined : o.id)} aria-pressed={i.served === o.id} style={{ padding: "2px 9px", borderRadius: 99, border: `1px solid ${i.served === o.id ? o.color : BORDER}`, background: i.served === o.id ? o.color : "#fff", color: i.served === o.id ? "#fff" : "oklch(0.45 0.02 255)", fontFamily: "inherit", fontSize: 11, fontWeight: 700, cursor: "pointer" }}>{o.label}</button>
@@ -1366,6 +1377,7 @@ export default function App() {
         <input value={intentInput} onChange={e => setIntentInput(e.target.value)} onKeyDown={e => { if (e.key === "Enter") addIntention(); }} placeholder="Add your own intention…" aria-label="Add an intention" className="fl-focus" style={{ flex: "1 1 auto", minWidth: 0, padding: "7px 10px", border: `1px solid ${BORDER}`, borderRadius: 9, fontFamily: "inherit", fontSize: 12.5, outline: "none" }} />
         <button onClick={addIntention} className="fl-hover-soft" style={{ padding: "0 12px", border: `1px solid ${BORDER}`, borderRadius: 9, background: "#fff", fontFamily: "inherit", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Add</button>
       </div>
+      {lines.length >= 4 && !closeRes && <button onClick={closeMeeting} disabled={closing} className="fl-hover-soft" style={{ alignSelf: "flex-start", padding: "5px 11px", border: `1px solid ${BORDER}`, borderRadius: 9, background: "#fff", fontFamily: "inherit", fontSize: 12, fontWeight: 700, color: "var(--ac-text)", cursor: closing ? "default" : "pointer", opacity: closing ? 0.6 : 1 }}>{closing ? "Closing…" : "Close: three questions"}</button>}
       {closeRes && (
         <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 4, paddingTop: 10, borderTop: `1px solid ${BORDER}`, fontSize: 13, lineHeight: 1.5, color: "oklch(0.32 0.018 255)" }}>
           <div style={{ fontWeight: 700, color: "oklch(0.35 0.02 255)" }}>The three questions</div>

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseIntentions, mergeIntentions, parseClose, applyMarks, sideTally, type Intention } from "./intentions.ts";
+import { parseIntentions, mergeIntentions, parseClose, applyMarks, sideTally, createRequestGuard, restoreClose, restoreIntentions, normText, type Intention } from "./intentions.ts";
 
 const ai = (id: number, text: string, side = "Dana"): Intention => ({ id, side, text, kind: "intention", source: "ai" });
 const mine = (id: number, text: string): Intention => ({ id, side: "Robin", text, kind: "intention", source: "you" });
@@ -75,4 +75,53 @@ test("merge tells apart different non-Latin items", () => {
     { id: null, side: "Иван", text: "Закрыть сделку", kind: "intention" },
   ]);
   assert.equal(out.length, 2);
+});
+
+test("request guard: a stale reply is dropped and a current one lands, per kind", () => {
+  const g = createRequestGuard();
+  const a = g.begin("close");
+  assert.equal(g.isCurrent("close", a), true);
+  const b = g.begin("close");
+  assert.equal(g.isCurrent("close", a), false); // a newer close replaced it
+  assert.equal(g.isCurrent("close", b), true);
+});
+
+test("request guard: a refine never invalidates a close in flight", () => {
+  const g = createRequestGuard();
+  const close = g.begin("close");
+  g.begin("refine"); g.begin("refine");
+  assert.equal(g.isCurrent("close", close), true);
+});
+
+test("request guard: reset drops every kind in flight", () => {
+  const g = createRequestGuard();
+  const close = g.begin("close"), refine = g.begin("refine");
+  g.reset();
+  assert.equal(g.isCurrent("close", close), false);
+  assert.equal(g.isCurrent("refine", refine), false);
+});
+
+test("merge skips a proposal the host removed, even reworded by case and punctuation", () => {
+  const removed = [normText("Get a fixed price")];
+  const out = mergeIntentions([], [{ id: null, side: "Dana", text: "get a FIXED price!", kind: "intention" }, { id: null, side: "Dana", text: "Other", kind: "intention" }], { removed });
+  assert.deepEqual(out.map(i => i.text), ["Other"]);
+});
+
+test("merge takes ids from the counter, so a removed id is never reused", () => {
+  let n = 5; // 5 was used and removed earlier
+  const out = mergeIntentions([ai(1, "a")], [{ id: null, side: "A", text: "b", kind: "intention" }], { newId: () => ++n });
+  assert.deepEqual(out.map(i => i.id), [1, 6]);
+});
+
+test("restoreClose drops a damaged saved close result", () => {
+  assert.equal(restoreClose({ arc: "x" }), null); // no metaphor, no sides
+  assert.equal(restoreClose("junk"), null);
+  assert.deepEqual(restoreClose({ arc: "a", metaphor: "m", marks: [{ id: 1, served: "bad" }, { id: 2, served: "not", note: "n" }], sides: "oops" }),
+    { arc: "a", metaphor: "m", marks: [{ id: 2, served: "not", note: "n" }], sides: [] });
+});
+
+test("restoreIntentions keeps only well-formed items and fixes bad kind or served", () => {
+  const out = restoreIntentions([{ id: 1, side: "A", text: "t", kind: "weird", source: "ai", served: "nope" }, { id: "x", side: "A", text: "t", source: "ai" }, null]);
+  assert.deepEqual(out, [{ id: 1, side: "A", text: "t", kind: "intention", source: "ai" }]);
+  assert.deepEqual(restoreIntentions("junk"), []);
 });

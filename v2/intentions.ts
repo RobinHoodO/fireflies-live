@@ -20,7 +20,7 @@ function jsonObject(raw: string): Record<string, any> | null {
 }
 
 const str = (v: unknown, max: number) => typeof v === "string" ? v.trim().slice(0, max) : "";
-const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, "").replace(/\s+/g, " ").trim();
+export const normText = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N} ]+/gu, "").replace(/\s+/g, " ").trim();
 
 export function parseIntentions(raw: string): IntentionUpdate[] {
   const items = jsonObject(raw)?.items;
@@ -35,9 +35,15 @@ export function parseIntentions(raw: string): IntentionUpdate[] {
   return out;
 }
 
-export function mergeIntentions(prev: Intention[], updates: IntentionUpdate[]): Intention[] {
+export interface MergeOpts { removed?: string[]; newId?: () => number }
+
+// `removed` holds normalised texts the host deleted; the AI may not re-propose them.
+// `newId` hands out ids that are never reused (default: max + 1, for tests).
+export function mergeIntentions(prev: Intention[], updates: IntentionUpdate[], opts: MergeOpts = {}): Intention[] {
   const next = [...prev];
-  let nextId = prev.reduce((m, i) => Math.max(m, i.id), 0) + 1;
+  let fallback = prev.reduce((m, i) => Math.max(m, i.id), 0);
+  const newId = opts.newId ?? (() => ++fallback);
+  const removed = new Set(opts.removed ?? []);
   for (const u of updates) {
     const idx = u.id == null ? -1 : next.findIndex(i => i.id === u.id);
     if (idx >= 0) {
@@ -46,10 +52,43 @@ export function mergeIntentions(prev: Intention[], updates: IntentionUpdate[]): 
       continue;
     }
     if (u.id != null) continue; // refines an item the host has since removed
-    if (next.length >= INTENTION_CAP || next.some(i => norm(i.text) === norm(u.text))) continue;
-    next.push({ id: nextId++, side: u.side, text: u.text, kind: u.kind, source: "ai" });
+    if (next.length >= INTENTION_CAP || removed.has(normText(u.text)) || next.some(i => normText(i.text) === normText(u.text))) continue;
+    next.push({ id: newId(), side: u.side, text: u.text, kind: u.kind, source: "ai" });
   }
   return next;
+}
+
+// One token counter per request kind, so a refine can never cancel a close.
+export type RequestKind = "close" | "refine";
+export function createRequestGuard() {
+  const seq: Record<RequestKind, number> = { close: 0, refine: 0 };
+  return {
+    begin: (k: RequestKind) => ++seq[k],
+    isCurrent: (k: RequestKind, token: number) => seq[k] === token,
+    reset: () => { seq.close++; seq.refine++; },
+  };
+}
+
+// Saved sessions are untrusted: keep only the parts that have the right shape.
+export function restoreIntentions(v: unknown): Intention[] {
+  if (!Array.isArray(v)) return [];
+  return v.filter((i: any) => i && Number.isInteger(i.id) && typeof i.text === "string" && typeof i.side === "string" && (i.source === "ai" || i.source === "you"))
+    .map((i: any) => {
+      const out: Intention = { id: i.id, side: i.side, text: i.text, kind: i.kind === "assumption" ? "assumption" : "intention", source: i.source };
+      if (i.served === "served" || i.served === "partly" || i.served === "not") out.served = i.served;
+      return out;
+    });
+}
+
+export function restoreClose(v: any): CloseResult | null {
+  if (!v || typeof v !== "object" || typeof v.arc !== "string" || typeof v.metaphor !== "string") return null;
+  return {
+    arc: v.arc, metaphor: v.metaphor,
+    marks: (Array.isArray(v.marks) ? v.marks : []).filter((m: any) => m && Number.isInteger(m.id) && (m.served === "served" || m.served === "partly" || m.served === "not"))
+      .map((m: any) => ({ id: m.id, served: m.served, note: typeof m.note === "string" ? m.note : "" })),
+    sides: (Array.isArray(v.sides) ? v.sides : []).filter((s: any) => s && typeof s.side === "string" && typeof s.summary === "string")
+      .map((s: any) => ({ side: s.side, summary: s.summary })),
+  };
 }
 
 export function parseClose(raw: string): CloseResult | null {
