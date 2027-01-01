@@ -15,9 +15,9 @@ const record = { items: [
   { kind: "note", text: "Budget still open", at: 999 },
 ] };
 
-test("stubReplies puts each saved item into the first pulse at or after its time; late items go to the last", () => {
-  const replies = stubReplies(record, turns);
-  assert.deepEqual(replies.map(r => r.items.map(i => i.type)), [["ask"], ["do"], ["note"]]);
+test("stubReplies puts each saved item into the last pulse at or before its time", () => {
+  const replies = stubReplies({ items: [...record.items, { kind: "do", text: "Second task", at: 25 }] }, turns);
+  assert.deepEqual(replies.map(r => r.items.map(i => i.type)), [["ask", "do"], ["do"], ["note"]]);
   assert.equal(replies[1].items[0].id, null);
   assert.equal(replies[1].items[0].quote, "We need the report export first.");
 });

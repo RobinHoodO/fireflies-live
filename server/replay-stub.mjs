@@ -1,7 +1,8 @@
 // Stub replies from a saved feed. The record is read at run time, from where it lives;
 // it is never committed. Input shape (JSON):
 //   { "items": [ { "kind": "ask"|"do"|"note"|..., "text": "<item text>", "at": <seconds into the meeting> } ] }
-// Each item goes into the first pulse at or after its `at`; items after the last pulse go into the last one.
+// Each item goes into the last pulse at or before its `at` (a pulse made it); an item before the first pulse goes into the first.
+// Pass the same `opts` (pulseSecs, maxPulses) to replay() and here, or replies fall out of step.
 // The quote comes from the turn the pulse starts on, so the quote rule sees a real phrase.
 // Errors name a field and an index, never a value.
 import { pulseSchedule } from "./replay.mjs";
@@ -22,9 +23,8 @@ export function stubReplies(record, turns, opts) {
   const due = pulseSchedule(turns, opts);
   const replies = due.map(() => ({ items: [] }));
   for (const item of items) {
-    let k = due.findIndex(i => turns[i].t >= item.at);
-    if (k < 0) k = due.length - 1;
-    if (k < 0) continue;
+    if (!due.length) break;
+    const k = Math.max(0, due.findLastIndex(i => turns[i].t <= item.at));
     replies[k].items.push({ id: null, type: item.kind, text: item.text, quote: turns[due[k]].text.slice(0, 60) });
   }
   return replies;
