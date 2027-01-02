@@ -190,11 +190,14 @@ function setAiState(kind: string, msg: string) {
   aiState = next; aiListeners.forEach(fn => fn(next));
 }
 // A new meeting starts healthy: a kind that is no longer called could never clear its own failure.
-export function resetAiState() { aiByKind.clear(); setAiState("", ""); }
+let aiEpoch = 0; // bumped per meeting; a call tagged with an older one may not touch the banner
+export function resetAiState() { aiEpoch++; aiByKind.clear(); setAiState("", ""); }
 // A reply that parsed to nothing: say so, unless the call itself already failed loudly.
 const unreadable = (kind: string) => { if (!aiByKind.has(kind)) setAiState(kind, "AI reply was unreadable"); };
 
 export async function callAI(messages: { role: string; content: string }[], _key: string, model = "anthropic/claude-sonnet-5", maxTokens = 400, kind = "chat"): Promise<string> {
+  const epoch = aiEpoch;
+  const report = (msg: string) => { if (epoch === aiEpoch) setAiState(kind, msg); };
   let r: Response;
   try {
     r = await fetch("/api/ai/chat", {
@@ -202,11 +205,11 @@ export async function callAI(messages: { role: string; content: string }[], _key
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model, messages, maxTokens, temperature: 0.7 }),
     });
-  } catch (e) { setAiState(kind, "AI unreachable"); throw e; }
+  } catch (e) { report("AI unreachable"); throw e; }
   const d = await r.json().catch(() => null);
   const content = d?.choices?.[0]?.message?.content;
-  if (content) { setAiState(kind, ""); return content; }
-  setAiState(kind, r.ok ? "AI returned an empty reply" : `AI call failed (HTTP ${r.status})`);
+  if (content) { report(""); return content; }
+  report(r.ok ? "AI returned an empty reply" : `AI call failed (HTTP ${r.status})`);
   // Name the model + status so a stale hardcoded slug is diagnosable from the UI.
   const detail = d?.error?.message ? `: ${String(d.error.message).slice(0, 120)}` : "";
   return `⚠ Model "${model}" returned no response (HTTP ${r.status})${detail}. It may be an invalid slug.`;

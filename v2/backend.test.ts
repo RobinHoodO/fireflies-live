@@ -332,3 +332,22 @@ test("resetAiState clears a failure left over from the last meeting", () => with
   resetAiState();
   assert.equal(states.at(-1), "");
 }));
+
+test("#48: a failure from an older meeting never sets the banner; one in the current meeting does", async () => {
+  const original = globalThis.fetch;
+  const states: string[] = [];
+  const off = onAiState(msg => states.push(msg));
+  try {
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    globalThis.fetch = async () => { await gate; return new Response("{}", { status: 500 }); };
+    const old = callAI([{ role: "user", content: "x" }], "", "m", 400, "feed");
+    resetAiState();
+    release();
+    await old;
+    assert.equal(states.filter(s => s).length, 0);
+    globalThis.fetch = async () => new Response("{}", { status: 500 });
+    await callAI([{ role: "user", content: "x" }], "", "m", 400, "feed");
+    assert.match(states.at(-1)!, /HTTP 500/);
+  } finally { off(); globalThis.fetch = original; resetAiState(); }
+});
