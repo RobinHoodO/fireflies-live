@@ -462,7 +462,7 @@ export const createBridge = (run = spawn) => http.createServer((req, res) => {
 });
 
 // Listen only when started as `node server/bridge.mjs`, never on import.
-if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) createBridge().listen(PORT, HOST, () => {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) createBridge().listen(PORT, HOST, () => {
   console.log(`[bridge] listening on http://${HOST}:${PORT} (loopback only)`);
 // Surface the effective command-interface config at boot — a silently
 // downgraded permission mode is exactly the kind of thing to find in a log,
