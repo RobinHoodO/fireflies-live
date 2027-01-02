@@ -94,7 +94,9 @@ export async function replay(turns, { model, model_name = FEED_MODEL, maxPulses 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const file = process.argv[2];
   if (!file) { console.error("usage: node server/replay.mjs <transcript.json>"); process.exit(2); }
-  const { turns, stub } = JSON.parse(readFileSync(file, "utf8"));
+  let turns, stub;
+  try { ({ turns, stub } = JSON.parse(readFileSync(file, "utf8"))); }
+  catch (e) { console.error(`replay failed (${e?.code ?? "error"})`); process.exit(1); } // never print e.message: it can hold file text
   if (stub.length < turns.length) { console.error(`stub has ${stub.length} replies for ${turns.length} turns`); process.exit(2); }
   let n = 0;
   console.log(JSON.stringify(await replay(turns, { model: async () => JSON.stringify(stub[n++]) }), null, 2));

@@ -1,4 +1,7 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
@@ -49,4 +52,14 @@ test("replay restores global fetch when the model throws", async () => {
   const score = await replay(sample.turns, { model: async () => { throw new Error("boom"); } });
   assert.equal(globalThis.fetch, before);
   assert.equal(score.items, 0);
+});
+
+test("#48: a broken transcript file exits 1 and prints no text from it", () => {
+  const file = join(mkdtempSync(join(tmpdir(), "replay48-")), "bad.json");
+  writeFileSync(file, '{"turns": [ hunter2-secret-word');
+  const r = spawnSync(process.execPath, [fileURLToPath(new URL("./replay.mjs", import.meta.url)), file], { encoding: "utf8" });
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout, "");
+  assert.equal(r.stderr.trim(), "replay failed (error)");
+  assert.ok(!(r.stdout + r.stderr).includes("hunter2"));
 });

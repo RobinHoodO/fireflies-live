@@ -332,3 +332,50 @@ test("resetAiState clears a failure left over from the last meeting", () => with
   resetAiState();
   assert.equal(states.at(-1), "");
 }));
+
+test("#48: a failure from an older meeting never sets the banner; one in the current meeting does", async () => {
+  const original = globalThis.fetch;
+  const states: string[] = [];
+  const off = onAiState(msg => states.push(msg));
+  try {
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    globalThis.fetch = async () => { await gate; return new Response("{}", { status: 500 }); };
+    const old = callAI([{ role: "user", content: "x" }], "", "m", 400, "feed");
+    resetAiState();
+    release();
+    await old;
+    assert.equal(states.filter(s => s).length, 0);
+    globalThis.fetch = async () => new Response("{}", { status: 500 });
+    await callAI([{ role: "user", content: "x" }], "", "m", 400, "feed");
+    assert.match(states.at(-1)!, /HTTP 500/);
+  } finally { off(); globalThis.fetch = original; resetAiState(); }
+});
+
+test("#48: an unreadable reply or a stream result from an older meeting never touches the banner", async () => {
+  const original = globalThis.fetch;
+  const states: string[] = [];
+  const off = onAiState(msg => states.push(msg));
+  const opts = { context: "", goal: "", bundleHint: "", meetingTitle: "T", meetingType: "neutral", hostName: "Robin", agenda: false, commands: false };
+  try {
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    globalThis.fetch = async () => { await gate; return new Response(JSON.stringify({ choices: [{ message: { content: "not json" } }] }), { status: 200 }); };
+    const oldFeed = fetchFeed("ctx", "", opts, "m", []);
+    resetAiState();
+    release();
+    assert.equal(await oldFeed, null);
+    assert.equal(states.filter(s => s).length, 0);
+    let release2!: () => void;
+    const gate2 = new Promise<void>(r => { release2 = r; });
+    globalThis.fetch = async () => { await gate2; return new Response("{}", { status: 500 }); };
+    const oldStream = streamLiveAnswer("ctx", "", "", "m", "", () => {});
+    resetAiState();
+    release2();
+    await oldStream;
+    assert.equal(states.filter(s => s).length, 0);
+    globalThis.fetch = async () => new Response("{}", { status: 500 });
+    await streamLiveAnswer("ctx", "", "", "m", "", () => {});
+    assert.match(states.at(-1)!, /stream failed \(HTTP 500\)/);
+  } finally { off(); globalThis.fetch = original; resetAiState(); }
+});

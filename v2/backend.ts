@@ -190,11 +190,14 @@ function setAiState(kind: string, msg: string) {
   aiState = next; aiListeners.forEach(fn => fn(next));
 }
 // A new meeting starts healthy: a kind that is no longer called could never clear its own failure.
-export function resetAiState() { aiByKind.clear(); setAiState("", ""); }
+let aiEpoch = 0; // bumped per meeting; a call tagged with an older one may not touch the banner
+export function resetAiState() { aiEpoch++; aiByKind.clear(); setAiState("", ""); }
 // A reply that parsed to nothing: say so, unless the call itself already failed loudly.
-const unreadable = (kind: string) => { if (!aiByKind.has(kind)) setAiState(kind, "AI reply was unreadable"); };
+const unreadable = (kind: string, epoch: number) => { if (epoch === aiEpoch && !aiByKind.has(kind)) setAiState(kind, "AI reply was unreadable"); };
 
 export async function callAI(messages: { role: string; content: string }[], _key: string, model = "anthropic/claude-sonnet-5", maxTokens = 400, kind = "chat"): Promise<string> {
+  const epoch = aiEpoch;
+  const report = (msg: string) => { if (epoch === aiEpoch) setAiState(kind, msg); };
   let r: Response;
   try {
     r = await fetch("/api/ai/chat", {
@@ -202,11 +205,11 @@ export async function callAI(messages: { role: string; content: string }[], _key
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ model, messages, maxTokens, temperature: 0.7 }),
     });
-  } catch (e) { setAiState(kind, "AI unreachable"); throw e; }
+  } catch (e) { report("AI unreachable"); throw e; }
   const d = await r.json().catch(() => null);
   const content = d?.choices?.[0]?.message?.content;
-  if (content) { setAiState(kind, ""); return content; }
-  setAiState(kind, r.ok ? "AI returned an empty reply" : `AI call failed (HTTP ${r.status})`);
+  if (content) { report(""); return content; }
+  report(r.ok ? "AI returned an empty reply" : `AI call failed (HTTP ${r.status})`);
   // Name the model + status so a stale hardcoded slug is diagnosable from the UI.
   const detail = d?.error?.message ? `: ${String(d.error.message).slice(0, 120)}` : "";
   return `⚠ Model "${model}" returned no response (HTTP ${r.status})${detail}. It may be an invalid slug.`;
@@ -258,9 +261,10 @@ export async function fetchThreeQuestions(ctx: string, key: string, model: strin
 {"arc":"<the emotional arc, 1-2 sentences, start to end>","metaphor":"<one metaphor for this meeting, under 15 words>","marks":[{"id":<intention id>,"served":"served|partly|not","note":"<under 12 words>"}],"sides":[{"side":"<name>","summary":"<how well that side's intentions were served, 1 sentence>"}]}
 Mark every listed intention exactly once. Do not restate the transcript.
 INTENTIONS: ${JSON.stringify(intentions.map(i => ({ id: i.id, side: i.side, text: i.text, kind: i.kind })))}`;
+  const epoch = aiEpoch;
   try {
     const res = parseClose(await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript:\n${ctx}` }], key, model, 900, "close"));
-    if (!res) unreadable("close");
+    if (!res) unreadable("close", epoch);
     return res;
   } catch { return null; }
 }
@@ -318,10 +322,11 @@ Read the latest transcript, then return ONLY changes:
 - "summary": 2-4 sentences on what the meeting has covered so far (decisions, open threads), folding in the old summary. Include it ONLY when it materially changed.
 Each item: {"id":<existing id or null>,"type":"<type>","text":"<under 16 words>","quote":"<exact transcript phrase>","rank":<n>}. A done update needs only "id", "status", "outcome".
 Respond ONLY with {"items":[...]} (plus "order" and "summary" when they changed). No prose, no markdown.`;
+  const epoch = aiEpoch;
   try {
     const raw = await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript (latest last):\n${ctx}` }], key, model, 900, "feed");
     const value = modelJsonObject(raw);
-    if (!value || !Array.isArray(value.items)) { unreadable("feed"); return null; }
+    if (!value || !Array.isArray(value.items)) { unreadable("feed", epoch); return null; }
     const order = Array.isArray(value.order) && value.order.every((id: any) => Number.isInteger(id)) ? (value.order as number[]) : null;
     const kept: { type?: FeedType; text: string }[] = [...existing];
     let added = 0;
@@ -404,6 +409,8 @@ export async function streamLiveAnswer(
   onDelta: (partial: string) => void, signal?: AbortSignal,
 ): Promise<string> {
   const sys = `You are Robin's live meeting copilot. Always draft, in Robin's own first-person voice, the single best thing Robin could say right now — ready to read aloud (1-3 sentences). Frame everything from Robin's perspective. Look at the most recent turns: if someone asked Robin something, answer it directly; otherwise proactively draft the line that best steers the conversation toward Robin's stated goal. Always produce a usable response — never decline, never output a dash or placeholder. No preamble, no labels.${prev ? `\nYOUR CURRENT DRAFT (already on Robin's screen):\n${prev}\nStability matters more than novelty: if that draft is still the right thing to say, repeat it VERBATIM. Only rewrite it when the conversation has genuinely moved past it.` : ""}${context ? ` Context: ${context}` : ""}`;
+  const epoch = aiEpoch;
+  const report = (msg: string) => { if (epoch === aiEpoch) setAiState("stream", msg); };
   let r: Response;
   try {
     r = await fetch("/api/ai/stream", {
@@ -412,8 +419,8 @@ export async function streamLiveAnswer(
       body: JSON.stringify({ model, messages: [{ role: "system", content: sys }, { role: "user", content: `Transcript:\n${ctx}` }], maxTokens: 400, temperature: 0.7 }),
       signal,
     });
-  } catch (e) { if (!signal?.aborted) setAiState("stream", "AI unreachable"); throw e; } // Stop / a newer draft aborts on purpose
-  if (!r.ok || !r.body) { setAiState("stream", `AI stream failed (HTTP ${r.status})`); return ""; }
+  } catch (e) { if (!signal?.aborted) report("AI unreachable"); throw e; } // Stop / a newer draft aborts on purpose
+  if (!r.ok || !r.body) { report(`AI stream failed (HTTP ${r.status})`); return ""; }
   const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = ""; let full = "";
   try {
     for (;;) {
@@ -428,17 +435,18 @@ export async function streamLiveAnswer(
         try { const j = JSON.parse(data); const d = j.choices?.[0]?.delta?.content || ""; if (d) { full += d; onDelta(full); } } catch { /* keepalive / partial frame */ }
       }
     }
-  } catch (e) { if (!signal?.aborted) setAiState("stream", "AI stream interrupted"); throw e; }
+  } catch (e) { if (!signal?.aborted) report("AI stream interrupted"); throw e; }
   finally { try { await reader.cancel(); } catch { /* already closed */ } }
-  setAiState("stream", "");
+  report("");
   return full.trim();
 }
 
 export async function proposeModes(ctx: string, key: string, model: string): Promise<{ label: string; context: string }[]> {
   const sys = `You are configuring a real-time meeting copilot. From the transcript, infer the meeting type without assuming it is a sales call. Propose up to 4 distinct meeting-type labels, each with a one-sentence neutral operating instruction. Respond ONLY as a JSON array: [{"label":"...","context":"..."}].`;
+  const epoch = aiEpoch;
   const raw = await callAI([{ role: "system", content: sys }, { role: "user", content: `Transcript:\n${ctx}` }], key, model, 400, "modes");
   const arr = modelJsonArray(raw);
-  if (!arr) { unreadable("modes"); return []; }
+  if (!arr) { unreadable("modes", epoch); return []; }
   try {
     return arr.filter((x: any) => x?.label && x?.context).slice(0, 4).map((x: any) => ({ label: String(x.label), context: String(x.context) }));
   } catch { return []; }
