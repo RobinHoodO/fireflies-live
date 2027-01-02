@@ -13,8 +13,9 @@
 import http from "node:http";
 import { spawn } from "node:child_process";
 import { appendFile, writeFile, readFile, readdir, stat, realpath } from "node:fs/promises";
-import { existsSync, statSync, renameSync, readFileSync } from "node:fs";
+import { existsSync, statSync, renameSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const HOST = "127.0.0.1";
 const PORT = Number(process.env.BRIDGE_PORT) || 8787;
@@ -159,7 +160,9 @@ function streamChild(res, child) {
   child.on("error", (e) => { exited = true; clearTimeout(timer); send(res, { type: "err", data: String(e.message) }); send(res, { type: "exit", code: 1 }); res.end(); });
 }
 
-const server = http.createServer((req, res) => {
+// `run` is spawn; tests import this and pass a recording fake so a denylist
+// regression can never reach a real shell. The CLI entry below always uses spawn.
+export const createBridge = (run = spawn) => http.createServer((req, res) => {
   // NO CORS headers on purpose: the frontend reaches us same-origin via the Vite
   // /bridge proxy, so the browser never calls us cross-origin. Omitting
   // Access-Control-Allow-Origin means any cross-origin request (incl. a drive-by
@@ -209,7 +212,7 @@ const server = http.createServer((req, res) => {
 
       // Closed stdin ("ignore") so non-interactive tools get EOF instead of blocking
       // forever on a never-written pipe. childEnv() carries NO secrets.
-      streamChild(res, spawn(cmd, { shell: true, env: childEnv(), stdio: ["ignore", "pipe", "pipe"] }));
+      streamChild(res, run(cmd, { shell: true, env: childEnv(), stdio: ["ignore", "pipe", "pipe"] }));
     });
     return;
   }
@@ -252,7 +255,7 @@ const server = http.createServer((req, res) => {
       // can actually see the repo it is being asked to act on.
       const argv = ["-p", message, "--model", CLAUDE_MODEL, "--permission-mode", CLAUDE_PERMISSION_MODE];
       if (CLAUDE_CONTEXT) argv.push("--append-system-prompt", CLAUDE_CONTEXT);
-      streamChild(res, spawn("claude", argv, { cwd: WORKSPACE, env: piEnv(), stdio: ["ignore", "pipe", "pipe"] }));
+      streamChild(res, run("claude", argv, { cwd: WORKSPACE, env: piEnv(), stdio: ["ignore", "pipe", "pipe"] }));
     });
     return;
   }
@@ -458,7 +461,8 @@ const server = http.createServer((req, res) => {
   res.writeHead(404); res.end();
 });
 
-server.listen(PORT, HOST, () => {
+// Listen only when started as `node server/bridge.mjs`, never on import.
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) createBridge().listen(PORT, HOST, () => {
   console.log(`[bridge] listening on http://${HOST}:${PORT} (loopback only)`);
 // Surface the effective command-interface config at boot — a silently
 // downgraded permission mode is exactly the kind of thing to find in a log,
