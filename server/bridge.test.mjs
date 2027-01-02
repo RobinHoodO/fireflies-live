@@ -152,13 +152,13 @@ test("bridge listens on 127.0.0.1 only", async () => {
   }
 });
 
-for (const [endpoint, body] of [
-  ["/pi", { message: "hi", sessionId: "abc" }],
-  ["/file", { title: "No Token", markdown: "# must not be written" }],
+for (const [endpoint, body, probe, expected] of [
+  ["/pi", { message: "hi", sessionId: "abc" }, () => fetch(fakeBase + "/pi", { method: "POST", headers: auth, body: JSON.stringify({ message: "probe", sessionId: "abc" }) }).then((r) => r.text()), ["claude", "-p", "probe"]],
+  ["/file", { title: "No Token", markdown: "# must not be written" }, () => runCmd("echo probe", fakeBase), ["echo probe"]],
 ]) {
   test(`${endpoint} without or with a wrong token -> 401, nothing runs or is written`, async () => {
     // The probe proves the fake is wired, so 0 calls below means something.
-    await probeFake(() => runCmd("echo probe", fakeBase), ["echo probe"]);
+    await probeFake(probe, expected);
     const records = () => readdirSync(fileDir).filter((f) => f.endsWith(".md")).sort();
     const before = records();
     for (const authorization of [undefined, "Bearer nope"]) {
@@ -177,8 +177,8 @@ for (const [endpoint, body] of [
 
 test("no response carries an Access-Control-Allow-* header", async () => {
   // http.request, not fetch: the bad-host case needs a forged Host header.
-  const call = (method, url, headers = {}, body) => new Promise((resolve, reject) => {
-    const req = http.request(fakeBase + url, { method, headers: { Origin: "https://evil.example.com", ...headers } }, (res) => {
+  const call = (origin, method, url, headers = {}, body, server = fakeBase) => new Promise((resolve, reject) => {
+    const req = http.request(server + url, { method, headers: { Origin: origin, ...headers } }, (res) => {
       res.resume();
       res.on("end", () => resolve(res));
     });
@@ -191,6 +191,9 @@ test("no response carries an Access-Control-Allow-* header", async () => {
     [200, "POST", "/pi", auth, { message: "hi", sessionId: "abc" }],
     [200, "POST", "/file", auth, { title: "cors", markdown: "# cors" }],
     [400, "POST", "/context", auth, {}],
+    // The success reply carries client content; only the child has fixture clients.
+    [200, "POST", "/context", auth, { counterpart: "Toniic" }, base],
+    [400, "POST", "/file", auth, { title: "cors", markdown: "" }],
     [401, "POST", "/run", { "Content-Type": "application/json" }, { cmd: "echo cors" }],
     [403, "GET", "/health", { Host: "evil.example.com" }],
     [404, "GET", "/nope"],
@@ -198,11 +201,14 @@ test("no response carries an Access-Control-Allow-* header", async () => {
     [403, "OPTIONS", "/run", { "Access-Control-Request-Method": "POST" }],
     [403, "OPTIONS", "/pi", { "Access-Control-Request-Method": "POST" }],
   ];
-  for (const [status, method, url, headers, body] of cases) {
-    const res = await call(method, url, headers, body);
-    assert.equal(res.statusCode, status, `${method} ${url}`);
-    const cors = Object.keys(res.headers).filter((h) => h.startsWith("access-control-allow-"));
-    assert.deepEqual(cors, [], `${method} ${url} -> ${status}`);
+  // A hostile origin and the app's own: an allowlist for either is a regression.
+  for (const origin of ["https://evil.example.com", "http://localhost:5173"]) {
+    for (const [status, method, url, headers, body, server] of cases) {
+      const res = await call(origin, method, url, headers, body, server);
+      assert.equal(res.statusCode, status, `${method} ${url}`);
+      const cors = Object.keys(res.headers).filter((h) => h.startsWith("access-control-allow-"));
+      assert.deepEqual(cors, [], `${method} ${url} -> ${status} (Origin ${origin})`);
+    }
   }
 });
 
