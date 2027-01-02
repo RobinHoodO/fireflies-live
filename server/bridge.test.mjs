@@ -5,9 +5,10 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import http from "node:http";
+import net from "node:net";
 import { mkdtemp, rm, readFile, mkdir, writeFile, symlink } from "node:fs/promises";
 import { readdirSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, networkInterfaces } from "node:os";
 import { EventEmitter } from "node:events";
 import path from "node:path";
 
@@ -132,6 +133,77 @@ test("forged Host header -> 403 bad host", async () => {
   });
   assert.equal(status, 403);
   assert.match(body, /bad host/);
+});
+
+test("bridge listens on 127.0.0.1 only", async () => {
+  const connects = (host) => new Promise((resolve) => {
+    const socket = net.connect({ host, port: PORT });
+    const done = (ok) => { socket.destroy(); resolve(ok); };
+    socket.setTimeout(1000, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
+  assert.equal(await connects("127.0.0.1"), true, "control: loopback must connect");
+  // 127.0.0.2 still catches a wildcard bind on a Linux box with no network.
+  const others = Object.values(networkInterfaces()).flat()
+    .filter((i) => i.family === "IPv4" && !i.internal).map((i) => i.address);
+  for (const host of [...others, "127.0.0.2", "::1"]) {
+    assert.equal(await connects(host), false, `bridge is reachable on ${host}`);
+  }
+});
+
+for (const [endpoint, body] of [
+  ["/pi", { message: "hi", sessionId: "abc" }],
+  ["/file", { title: "No Token", markdown: "# must not be written" }],
+]) {
+  test(`${endpoint} without or with a wrong token -> 401, nothing runs or is written`, async () => {
+    // The probe proves the fake is wired, so 0 calls below means something.
+    await probeFake(() => runCmd("echo probe", fakeBase), ["echo probe"]);
+    const records = () => readdirSync(fileDir).filter((f) => f.endsWith(".md")).sort();
+    const before = records();
+    for (const authorization of [undefined, "Bearer nope"]) {
+      const r = await fetch(fakeBase + endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(authorization && { Authorization: authorization }) },
+        body: JSON.stringify(body),
+      });
+      await r.text();
+      assert.equal(r.status, 401, `authorization: ${authorization}`);
+    }
+    assert.equal(spawnCalls.length, 0);
+    assert.deepEqual(records(), before);
+  });
+}
+
+test("no response carries an Access-Control-Allow-* header", async () => {
+  // http.request, not fetch: the bad-host case needs a forged Host header.
+  const call = (method, url, headers = {}, body) => new Promise((resolve, reject) => {
+    const req = http.request(fakeBase + url, { method, headers: { Origin: "https://evil.example.com", ...headers } }, (res) => {
+      res.resume();
+      res.on("end", () => resolve(res));
+    });
+    req.on("error", reject);
+    req.end(body && JSON.stringify(body));
+  });
+  const cases = [
+    [200, "GET", "/health"],
+    [200, "POST", "/run", auth, { cmd: "echo cors" }],
+    [200, "POST", "/pi", auth, { message: "hi", sessionId: "abc" }],
+    [200, "POST", "/file", auth, { title: "cors", markdown: "# cors" }],
+    [400, "POST", "/context", auth, {}],
+    [401, "POST", "/run", { "Content-Type": "application/json" }, { cmd: "echo cors" }],
+    [403, "GET", "/health", { Host: "evil.example.com" }],
+    [404, "GET", "/nope"],
+    [415, "POST", "/run", { ...auth, "Content-Type": "text/plain" }],
+    [403, "OPTIONS", "/run", { "Access-Control-Request-Method": "POST" }],
+    [403, "OPTIONS", "/pi", { "Access-Control-Request-Method": "POST" }],
+  ];
+  for (const [status, method, url, headers, body] of cases) {
+    const res = await call(method, url, headers, body);
+    assert.equal(res.statusCode, status, `${method} ${url}`);
+    const cors = Object.keys(res.headers).filter((h) => h.startsWith("access-control-allow-"));
+    assert.deepEqual(cors, [], `${method} ${url} -> ${status}`);
+  }
 });
 
 // ---- /run denylist -------------------------------------------------------
